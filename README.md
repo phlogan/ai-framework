@@ -42,7 +42,7 @@ flowchart TB
 **Requirements:** bash 3.2+, git, and standard POSIX tools (`sed`, `awk`, `grep`). Optional: `mmdc` (Mermaid CLI) to validate diagrams.
 
 ```bash
-# 1. Get the two files (keep them in the same folder)
+# 1. Get the repository (bootstrap.sh needs FRAMEWORK.md next to it)
 git clone https://github.com/<owner>/<repo>.git ai-framework
 
 # 2. Scaffold a project (new or existing folder)
@@ -125,8 +125,7 @@ AGENTS.md                    # agent rules (single source)
 ARCHITECTURE.md              # architecture map with Mermaid diagrams
 docs/
   framework/
-    FRAMEWORK.md             # full design, for humans
-    SUMMARY.md               # what agents read
+    FRAMEWORK.md             # full design, for humans (agents are kept out)
   domain/                    # business rules (with IDs) and glossary, per context
   decisions/                 # decision records, with evidence
   stories/                   # active story specs
@@ -146,7 +145,7 @@ scripts/
 .github/pull_request_template.md
 ```
 
-**Token economy:** the full design is about 1,000 lines. Agents are pointed to the ~170-line `SUMMARY.md` instead. An `AGENTS.md` rule keeps them out of the full file, Claude Code asks your permission before reading it, and Cursor's `.cursorignore` hides it entirely.
+**Token economy:** the full design (about 1,100 lines) is copied into every project for humans, but agents don't need it: their rules are in `AGENTS.md` and their procedures in `.agents/`. An `AGENTS.md` rule keeps them out of it, Claude Code asks your permission before reading it, and Cursor's `.cursorignore` hides it entirely.
 
 ---
 
@@ -155,7 +154,8 @@ scripts/
 - **Docs are short and two-layered.** Every living doc has a human TL;DR (≤5 lines) and an authoritative Detail section, with line budgets enforced by script.
 - **Deterministic over AI.** If a script can check it, a script checks it. AI writes specs, tests and code, and does the code review.
 - **Clean code for agents.** Small files, unique names, explicit types, comments that explain *why* and link to decisions. Each rule has a tier (P0–P3) and an enforcer: a tool, or the reviewer.
-- **Existing tests guard behavior.** Changing an existing assertion requires a linked decision. Adding tests is always fine.
+- **Existing tests guard behavior.** Changing, renaming or deleting an existing test requires a decision listed under "Tests changed" in the PR. Adding tests is always fine.
+- **Pending items block merge.** Anything an agent couldn't decide from evidence is listed in the PR, and CI fails until that list says `none`.
 - **Everything that runs is observable.** Entry points and outbound calls emit logs, metrics and traces through a project-owned module. Vendor SDKs stay inside that module, and tests check telemetry with an in-memory fake.
 - **Always green.** A red gate is fixed or logged as a pending item. "Pre-existing" is not an excuse.
 
@@ -167,7 +167,7 @@ scripts/
 | Behavior | acceptance tests named with criterion IDs, traceability |
 | Quality | coverage, mutation testing, CRAP, duplication, module dependency rules |
 | Security | static analysis, secret detection, dependency audit |
-| Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, observability, adapter sync |
+| Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, pending items, observability, adapter sync |
 
 The framework checks ship as portable shell scripts. Stack-specific commands (your linter, test runner, mutation tool…) go in `scripts/gates/stack.conf` during bootstrap. Until they're filled in, those gates warn instead of passing silently.
 
@@ -184,7 +184,7 @@ Everything adjustable lives in the frontmatter of `.agents/config.md`:
 - **`resume_roles`:** when the flow returns to a role, start a **fresh agent** with the handoff log (default: independent, small context, works in every tool) or **resume its previous agent** (remembers earlier work, but keeps its blind spots and a growing context). Full trade-offs: [FRAMEWORK.md](FRAMEWORK.md) §8.5.
 - **Thresholds:** file and function sizes, nesting, parameters, the round limit for send-backs and gate retries.
 - **Doc budgets:** lines per doc type, with a 10% tolerance.
-- **Paths and patterns:** areas, module roots, sensitive paths, schema files, dependency manifests, observability modules.
+- **Paths and patterns:** areas, module roots, test files, skip markers, dependency manifests, observability modules.
 
 After editing `AGENTS.md` or anything in `.agents/`, run `scripts/agents/sync`. A gate fails if the generated files are stale or were edited by hand.
 
@@ -196,13 +196,13 @@ After editing `AGENTS.md` or anything in `.agents/`, run `scripts/agents/sync`. 
 bash ai-framework/bootstrap.sh --dir my-project --update-framework-docs
 ```
 
-This rewrites `docs/framework/FRAMEWORK.md` and `SUMMARY.md` only. Nothing else in the project is touched.
+This rewrites `docs/framework/FRAMEWORK.md` only. Nothing else in the project is touched.
 
 ---
 
 ## Status and known limitations
 
-Version **1.3.0**. The design is settled; the agent prompts are a first draft.
+Version **1.4.0**. The design is settled; the agent prompts are a first draft.
 
 - Role and workflow prompts haven't been tuned on real projects yet.
 - Stack-specific gates are empty until the bootstrap workflow fills them, and mutation/CRAP tooling quality varies by language.
@@ -221,12 +221,12 @@ The full list, with trade-offs and open questions, is in [FRAMEWORK.md](FRAMEWOR
 | File | Purpose |
 |---|---|
 | [`FRAMEWORK.md`](FRAMEWORK.md) | Full design: every principle, decision (with rationale), trade-off and limitation |
-| [`bootstrap.sh`](bootstrap.sh) | Scaffolds the framework into a project; also contains the embedded `SUMMARY.md` |
+| [`bootstrap.sh`](bootstrap.sh) | Scaffolds the framework into a project and copies `FRAMEWORK.md` into it |
 | `README.md` | This file |
 
 ### Maintainer note
 
-`SUMMARY.md` is embedded inside `bootstrap.sh`. When you change the decision log or glossary in `FRAMEWORK.md`, update the summary in the script too, and bump `VERSION`.
+On each release, bump the version in `bootstrap.sh` (`VERSION`), `FRAMEWORK.md` (Status) and this README together.
 
 ---
 

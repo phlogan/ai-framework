@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | Design v1.3 — settled decisions plus clearly marked proposals |
+| Status | Design v1.4.0 — settled decisions plus clearly marked proposals |
 | Last updated | 2026-11-26 |
 | Companion | `bootstrap.sh` creates the repository skeleton described here |
-| Distribution | Published in the public framework repository **and** copied into every project at `docs/framework/FRAMEWORK.md`. Agents read the short `docs/framework/SUMMARY.md` instead and open this file only when a human asks (§8.4) |
+| Distribution | Published in the public framework repository **and** copied into every project at `docs/framework/FRAMEWORK.md`. Agents do not read it: what they need is in `AGENTS.md`, `.agents/` and the project docs, and read guards keep this file out of their context (§8.4) |
 
 ---
 
@@ -121,7 +121,7 @@ Environment variables: `PR_BODY_FILE` (same as `--pr-body`), `GATES_BASE` (base 
 | `bootstrap.sh` (deterministic) | Bootstrap workflow (agent, judgment) |
 |---|---|
 | Creates folders, templates, `AGENTS.md`, `.agents/` files, gate scripts, `sync`, PR template, CI wrapper | Asks whether the project is brand-new; interviews the human; maps existing code |
-| Copies this document to `docs/framework/FRAMEWORK.md`, writes `docs/framework/SUMMARY.md`, and adds read guards (§8.4) | Brand-new: chooses the stack with the human and builds the walking skeleton |
+| Copies this document to `docs/framework/FRAMEWORK.md` and adds read guards so agents do not load it (§8.4) | Brand-new: chooses the stack with the human and builds the walking skeleton |
 | Reports whether source code was detected (hint for the brand-new question) | Fills `ARCHITECTURE.md` and domain docs (no invented rules) |
 | Generates tool adapters; adds `.gates/` to `.gitignore`; `git init` if needed | Chooses observability tooling; creates the observability module |
 | Never overwrites existing files (`--force` to override) | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, runs gates, turns on strict mode |
@@ -253,8 +253,7 @@ flowchart TB
 | Story specs | `docs/stories/` (active), `docs/stories/backlog/` (approved, not started), `docs/stories/archive/` (done) | One planned change: problem, scope, criteria, examples, rules, modules, observability, decisions, status | **Temporary** — archived after implementation |
 | Engineering rules | `docs/engineering/` | Code rules with tiers, exceptions | Permanent |
 | Agent rules | `AGENTS.md` | Short imperative rules for agents | Permanent |
-| Framework design | `docs/framework/FRAMEWORK.md` | This full document — for humans; agents open it only on request | Refreshed on framework releases |
-| Framework summary | `docs/framework/SUMMARY.md` | Principles, workflows, roles, gate sets, decision log and glossary — what agents read | Refreshed on framework releases |
+| Framework design | `docs/framework/FRAMEWORK.md` | This full document — for humans; agents open it only when a human asks | Refreshed on framework releases |
 
 ### 6.2 Two views in every doc
 
@@ -262,6 +261,8 @@ Every living doc has two parts:
 
 - **`## TL;DR` — for humans.** At most 5 lines of plain language. It *summarizes*; it never adds a rule.
 - **`## Detail` — for agents (and curious humans).** Structured, still plain language: rules with IDs (`PAY-R3: refunds never exceed the original charge`), invariants, code paths, Mermaid diagrams. **The detail section is authoritative.**
+
+**Where a rule ID is defined.** A rule exists when it appears as the first cell of a domain doc's Rules table, or as a `PREFIX-R<n>: rule in full` line in a story spec (new rules, until promoted). Every other mention of a rule ID is a reference, and the `doc-refs` gate fails if it does not resolve to a definition.
 
 *Why:* nontechnical readers get the gist in seconds; agents get precise, greppable, structured content. *Risk:* the two parts drift — mitigated by the doc-drift check (§14.5).
 
@@ -336,8 +337,7 @@ ARCHITECTURE.md                   # architecture map, Mermaid
 README.md
 docs/
   framework/
-    FRAMEWORK.md                  # this document (humans; agents only on request)
-    SUMMARY.md                    # what agents read
+    FRAMEWORK.md                  # this document (humans; agents only when a human asks)
   domain/
     README.md                     # index of contexts + glossary pointer
     _template.md
@@ -381,7 +381,7 @@ CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .
 
 **Front-end and back-end are separate areas** sharing the same domain docs, architecture, workflows and gates. Tests are organized **by module** inside each area so a change to `payments` runs `payments` regression. Each area also has an **observability module** (path chosen at bootstrap, e.g. `backend/src/observability/`), the only place allowed to import telemetry vendor SDKs (§13).
 
-**Where the framework lives.** The complete design (this document) and `bootstrap.sh` are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,000 lines, agents read `docs/framework/SUMMARY.md` (principles, workflows, roles, gate sets, the full decision log and the glossary, ~170 lines) and are kept out of the full file by default (§8.4).
+**Where the framework lives.** The complete design (this document) and `bootstrap.sh` are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,100 lines, agents are kept out of it by default (§8.4): everything they act on is already in `AGENTS.md`, `.agents/` and the project docs.
 
 ---
 
@@ -389,7 +389,7 @@ CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .
 
 ### 8.1 One source, generated adapters
 
-`AGENTS.md` and `.agents/` are the only hand-edited agent files. `scripts/agents/sync` generates each tool's format: Claude Code (`CLAUDE.md`, `.claude/commands/*.md`, `.claude/agents/*.md`), Codex (`.codex/agents/*.toml`), Cursor (`.cursor/rules/*.mdc`), GitHub Copilot (`.github/copilot-instructions.md`) and, opt-in, Antigravity (`.agents/agents/*.md`). Tools that read `AGENTS.md` natively need nothing generated. A gate (`agents-sync`) fails if generated files are stale or were edited by hand.
+`AGENTS.md` and `.agents/` are the only hand-edited agent files. `scripts/agents/sync` generates each tool's format: Claude Code (`CLAUDE.md`, `.claude/commands/*.md`, `.claude/agents/*.md`), Codex (`.codex/agents/*.toml`), Cursor (`.cursor/rules/*.mdc`), GitHub Copilot (`.github/copilot-instructions.md`) and, opt-in, Antigravity (`.agents/agents/*.md`). Tools that read `AGENTS.md` natively need nothing generated. Generated files carry a `GENERATED by scripts/agents/sync` marker: `sync` never overwrites a hand-written file at a generated path (it reports it; `--force` overrides) and removes generated files that are no longer produced (a deleted role or adapter). A gate (`agents-sync`) fails if generated files are stale, hand-edited, orphaned or blocked by a hand-written file.
 *Why:* portability without copies drifting apart.
 
 ### 8.2 `AGENTS.md` content rule
@@ -406,7 +406,7 @@ name: refactorer
 kind: role                # orchestrator | role | skill | subtask | workflow
 tier: medium              # small | medium | large → resolved per tool in .agents/config.md
 effort: medium            # reasoning effort: low | medium | high (tool-specific values pass through)
-max_turns:                # optional cap on agent turns (Claude Code)
+max_turns:                # optional cap on agent turns (Claude Code sub-agents; not the orchestrator)
 model_claude:             # optional exact model for Claude Code; overrides the tier
 model_codex:              # optional exact model for Codex
 model_antigravity:        # optional: inherit | flash | pro
@@ -429,7 +429,7 @@ What each tool receives from `sync`:
 
 | Tool | Orchestrator | Roles and subtasks |
 |---|---|---|
-| Claude Code | `model` in each `.claude/commands/<workflow>.md` | `.claude/agents/<role>.md` with `model`, `effort`, `maxTurns` |
+| Claude Code | `model` and `effort` in each `.claude/commands/<workflow>.md` | `.claude/agents/<role>.md` with `model`, `effort`, `maxTurns` |
 | Codex | Model of the main session (chosen when you start Codex) | `.codex/agents/<role>.toml` with `model`, `model_reasoning_effort`, `developer_instructions` |
 | Antigravity (opt-in) | `.agents/agents/orchestrator.md` selectable as main agent | `.agents/agents/<role>.md` with `model` tier |
 | Cursor, Copilot, others | Session model | Not supported: roles run sequentially (§8.5) |
@@ -438,11 +438,11 @@ Empty values are omitted, so the tool's default applies.
 
 ### 8.4 Keeping agents out of the full framework document
 
-Reading `docs/framework/FRAMEWORK.md` costs thousands of tokens and is rarely needed. Three layers keep agents on the summary:
+Reading `docs/framework/FRAMEWORK.md` costs thousands of tokens and agents do not need it: their rules are in `AGENTS.md`, their procedures in `.agents/`, and the project's knowledge in the living docs. Three layers keep agents out of it:
 
 | Layer | Tools | Effect |
 |---|---|---|
-| `AGENTS.md` rule: read `SUMMARY.md`; never open `FRAMEWORK.md` unless a human asks; if asked for one detail, read only that section | All agents | Instruction (non-deterministic) |
+| `AGENTS.md` rule: never open `FRAMEWORK.md` unless a human asks; if asked for one detail, read only that section | All agents | Instruction (non-deterministic) |
 | `.claude/settings.json` → `permissions.ask: ["Read(./docs/framework/FRAMEWORK.md)"]` | Claude Code | The agent must get approval before reading it |
 | `.cursorignore` entry | Cursor | Hard block: hidden from indexing and the agent. Remove the line temporarily if you want Cursor to read it |
 
@@ -465,7 +465,11 @@ Tools without an ignore mechanism rely on the `AGENTS.md` rule. Terminal command
 | Antigravity | Custom subagents in `.agents/agents/` invoked by the main agent (opt-in adapter) |
 | Tools without sub-agents | The orchestrator runs each role itself in a **new chat or cleared context** with only that role's inputs, and notes this in the PR. Independence is weaker |
 
-**Sub-agents cannot talk to the human.** A role that needs an answer returns `status: blocked` with its question; the orchestrator asks the human and runs the role again with the answer. The one exception is `/plan`: the Planner runs in the main session, because the interview is interactive.
+**Sub-agents cannot talk to the human.** A role that cannot continue returns `status: blocked` and names who can unblock it (`blocked_on`):
+- `planner` — a gap in the spec or a business-rule question. The orchestrator spawns the Planner in decide mode. Without evidence, it records a pending item and continues with the safest reversible option instead of interrupting the human after approval (principle 4).
+- `human` — something only a human can answer (access, credentials, an external fact). The orchestrator asks and runs the role again with the answer.
+
+The one exception is `/plan`: the Planner runs in the main session, because the interview is interactive. The one-time bootstrap is not orchestrated at all: it runs in a single session and may create code, config and CI files.
 
 **Handoff report** — every role ends with the same block:
 
@@ -479,9 +483,10 @@ commands: <command> → <result>
 shortcuts: <deliberate simplifications, and why>
 open: <questions, risks, pending items>
 next: <suggested role> — <reason>
+blocked_on: <planner | human>   (only when status is blocked)
 ```
 
-**Send-backs and rounds.** Any role can return `status: send-back` naming the role that must act (for example the Refactorer sending the Tester back because tests are too weak). The orchestrator increments the story's `round` and restarts the flow from that role, passing the full handoff log. One counter, `loop_max_rounds`, covers send-backs and gate rounds together; at the limit, everything still open becomes a pending item.
+**Send-backs and rounds.** Any role can return `status: send-back` naming the role that must act (for example the Refactorer sending the Tester back because tests are too weak). The orchestrator increments the story's `round` and restarts the flow from that role, passing the full handoff log. Reviewer P0/P1 findings are routed the same way (tests → Tester, behavior → Builder, structure → Refactorer, docs or rules → Planner) and end with a fresh Reviewer. One counter, `loop_max_rounds`, covers send-backs, gate rounds and review rounds together; at the limit, everything still open becomes a pending item. Without a story spec (a bug fix without one), the round is kept on the first line of `.agents/runs/<task-id>.md`.
 
 **Fresh or resumed agents on restart (`resume_roles`).** When the flow returns to a role (a send-back or a gate retry), the orchestrator either spawns a **fresh agent** that receives the accumulated handoff log (`resume_roles: false`, **the default**) or **resumes the role's previous agent** where the tool supports it (`resume_roles: true`: Claude Code agent IDs, Codex agent threads, Antigravity conversation IDs).
 
@@ -608,7 +613,7 @@ The agent states its choice in one line; the human can override.
 
 ### 10.4 Bootstrap workflow (one time)
 
-The first question is **"Is this project brand-new (no code yet), or is there existing code?"** The agent proposes the answer from what it sees (`bootstrap.sh` prints whether source code was detected) and the human confirms.
+Bootstrap runs in a single session and is not orchestrated. The first question is **"Is this project brand-new (no code yet), or is there existing code?"** The agent proposes the answer from what it sees (`bootstrap.sh` prints whether source code was detected) and the human confirms.
 
 ```mermaid
 flowchart TD
@@ -671,7 +676,7 @@ When code and docs disagree: record it (in the story spec or PR) with evidence f
 
 ### 11.4 Pending items
 
-A pending item is anything that needs a human: unsupported business rule, unresolved discrepancy, gate finding left after the loop limit, discovered defect that could not be fixed. **Any open pending item blocks automatic merge.** They appear at the top of the PR summary.
+A pending item is anything that needs a human: unsupported business rule, unresolved discrepancy, gate finding left after the loop limit, discovered defect that could not be fixed. **Any open pending item blocks automatic merge.** They appear at the top of the PR summary, and the `pending-items` gate fails unless that section says `none`, so the rule does not depend on a human noticing.
 
 ---
 
@@ -699,8 +704,9 @@ Thresholds marked *(proposed)* are defaults awaiting confirmation; all live in `
 | Build, type check and existing tests pass | P0 | Script |
 | No secrets in code, config or history | P0 | Secret scanner |
 | No secrets/PII in error messages or logs | P0 | Reviewer (+ log-redaction helper by convention) |
-| Existing test assertions changed only with a linked decision (`DEC-`) | P0 | Script detects removed/changed lines in existing test files; reviewer judges |
-| No skipped/disabled tests without a reason | P0 | Script |
+| Existing tests changed, renamed or deleted only with a decision listed under "Tests changed" in the PR (or a `Tests-changed: DEC-<n>` commit trailer); the decision must exist | P0 | Script detects removed/changed lines, renames and deletions; reviewer judges the link |
+| No open pending items at merge | P0 | Script (`pending-items`) |
+| No skipped/disabled tests without `skip-reason:` (or a `DEC-`/`EX-` ID) on the same line | P0 | Script |
 | Module dependency rules respected | P1 | Dependency tool |
 
 **Less code**
@@ -887,6 +893,7 @@ flowchart LR
 | Framework | file-size, test-edits, skipped-tests | Script | Diff/code rules |
 | Framework | pr-lines (`Reuse:`, `Dependency:`) | Script | When a PR body is provided |
 | Framework | regression-test | Script | `/bug-fix` only |
+| Framework | pending-items | Script | Every workflow, when a PR body is provided: the "Pending items" section must say `none` |
 | Framework | observability | Script | Every workflow: module exists, vendor SDKs only inside it, specs have a filled Observability section |
 | Framework | agents-sync | Script | Generated adapters up to date |
 
@@ -894,7 +901,7 @@ flowchart LR
 
 | Workflow | Gates |
 |---|---|
-| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync |
+| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync, pending-items. If the diff touches anything outside `docs/`, `ARCHITECTURE.md` or `README.md`, the runner uses the `/implement` set instead, so a PR cannot skip code gates by declaring itself a plan |
 | `/implement` | everything except regression-test |
 | `/bug-fix` | everything, plus regression-test |
 
@@ -916,12 +923,12 @@ SonarQube (quality, coverage, duplication, new-code focus), Stryker (incremental
 ## 15. Tests, acceptance and traceability
 
 - **Tests are organized by module** inside each area; a change runs the affected modules' regression.
-- **Existing tests are behavior guardians.** They are not changed to make CI pass. An intentional rule change may update them only with a linked decision, highlighted in the summary. Deterministically: in an existing test file, *added* lines are fine; *removed or changed* lines require a `DEC-` reference in the PR body or commits.
+- **Existing tests are behavior guardians.** They are not changed to make CI pass. An intentional rule change may update them only with a linked decision, highlighted in the summary. Deterministically: in an existing test file, *added* lines are fine; *removed or changed* lines, renames and deletions need a decision ID listed under "## Tests changed" in the PR body (or a `Tests-changed: DEC-<n>` commit trailer), and that decision record must exist. A `DEC-` mentioned anywhere else does not count.
 - **Acceptance without Cucumber:** criteria are Given/When/Then examples in the story spec; the Tester writes ordinary acceptance tests whose name or tag contains the criterion ID (`ST-012-AC3`).
 - **Traceability gate:** for every story spec in `in_progress` or `implemented`, each criterion ID must appear in at least one test file. A bug fix without a story spec has no criteria to trace.
 - **Regression tests for bugs:** `/bug-fix` must add a test; the reviewer checks it fails without the fix.
 - **Telemetry is tested:** using the fake telemetry adapter, tests for entry points assert the expected logs, metrics and spans; business metrics named in the spec are asserted too.
-- **F.I.R.S.T.:** fast, independent, repeatable, self-validating, timely. No silent skips.
+- **F.I.R.S.T.:** fast, independent, repeatable, self-validating, timely. No silent skips: a skipped test carries `skip-reason:` or a `DEC-`/`EX-` ID on the same line.
 
 ---
 
@@ -930,14 +937,16 @@ SonarQube (quality, coverage, duplication, new-code focus), Stryker (incremental
 The PR template (`.github/pull_request_template.md`) defines the summary. In order:
 
 1. **TL;DR** (≤ 5 lines)
-2. **Pending items** — block automatic merge if any
+2. **Pending items** — block automatic merge if any (enforced by the `pending-items` gate)
 3. Workflow used (and why, if auto-selected) · story spec link
 4. **Business rules** added/changed (rule IDs) and **decisions** (`DEC-`, human or agent)
 5. Code–doc discrepancies found
 6. Tests changed (existing assertions) with decision links
 7. `Reuse:` and `Dependency:` lines
-8. Observability added (logs, metrics, spans, alerts) · risks and affected modules · diff size
-9. Gate report (generated) and doc-drift findings
+8. Observability added (logs, metrics, spans, alerts)
+9. Agent flow: rounds used, send-backs, Refactorer decision
+10. Risks and affected modules · diff size
+11. Gate report (generated) and doc-drift findings
 
 ---
 
@@ -993,7 +1002,7 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-46 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
 | D-47 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
 | D-48 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
-| D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; agents read `SUMMARY.md` and open the full doc only on request, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens |
+| D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; no summary; agents open it only when a human asks, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens; one source, nothing to keep in sync |
 | D-50 | Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
 | D-51 | An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
 | D-52 | Fixed **handoff report** for every role; send-backs restart the flow at the named role; one round counter (`loop_max_rounds`) covers send-backs and gate rounds | Predictable coordination; bounded loops |
@@ -1002,6 +1011,8 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-55 | Adapters for Codex (`.codex/agents/*.toml`) and, opt-in, Antigravity (`.agents/agents/*.md`) | Native sub-agents in more tools without a framework like LangChain |
 | D-56 | In `/bug-fix`, the Refactorer runs only when a structural gate fails, on the touched code | Bug fixes stay minimal |
 | D-57 | Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
+| D-58 | Test-edit decisions are read only from the PR's "Tests changed" section or a `Tests-changed:` commit trailer, and must exist in `docs/decisions/` | An unrelated `DEC-` elsewhere in the PR must not unlock test changes |
+| D-59 | `pending-items` gate: CI fails unless the PR's "Pending items" section says `none` | Make "pending items block merge" (D-05) deterministic instead of relying on a human noticing |
 
 ---
 
@@ -1023,7 +1034,7 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | No global state file | No merge conflicts | No single place to see all in-flight work (use story statuses and folders) |
 | Project-owned observability module | Vendor freedom, testable telemetry, one place to change | A thin layer of wrapper code; some vendor-specific features need explicit exposure |
 | Telemetry on entry points and outbound calls only | Useful signals without noise | Internal logic failures are visible only through their boundary effects |
-| Full doc in every project, agents on the summary | Rationale always at hand for humans; low token cost for agents | Two framework files per project; the summary can lag the full doc (both record the version and refresh together) |
+| Full doc in every project, agents kept out of it | Rationale always at hand for humans; one source with nothing to sync; low token cost for agents | Agents cannot consult the design rationale on their own; they ask, or a human points them to a section |
 | Cursor read guard is a hard block | No accidental token burn in Cursor | Cursor cannot read the full doc even when asked, until the `.cursorignore` line is removed |
 | 10% budget tolerance | Fewer pointless failures | Docs can sit slightly over budget indefinitely (they warn) |
 
@@ -1039,7 +1050,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 - **Diff-based checks need Git and a base branch.** Outside Git, scope falls back to the whole repo and diff checks are skipped with a warning.
 - **Comment-removal detection is not automated yet** (reviewer only).
 - **Role and workflow prompts are v0.** They encode the design but have not been tuned against real projects.
-- **Diff checks compare against the merge base.** A test file created on the current branch counts as new, so editing it freely is allowed; only tests that exist on the base branch are protected.
+- **Diff checks compare against the merge base** (with `GATES_BASE`, else `origin/<base_branch>`, else the local base branch). A test file created on the current branch counts as new, so editing it freely is allowed; only tests that exist on the base branch are protected. Renames are treated as delete + add, so renaming an existing test also needs a decision reference.
+- **The test-edits gate checks that a decision is listed and exists, not that it is about those tests.** The reviewer confirms the link.
+- **`pending-items` and `pr-lines` need the PR body.** Locally and on pushes without a PR they skip; in CI on pull requests they run.
 - **Rule-ID detection is pattern-based** (`[A-Z]{2,6}-R<n>`). An unrelated token with that shape in code or docs would be reported as a broken reference.
 - **The observability gate cannot prove every entry point is instrumented.** It checks the module, vendor imports and specs; full coverage relies on fake-telemetry tests and the reviewer.
 - **Orchestration depends on the agent following the workflow.** It is not a programmed state machine; the round counter, spec state and gates catch deviations but do not prevent them.
@@ -1047,7 +1060,6 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 - **The Antigravity adapter is opt-in and experimental.** Generated agents declare no tool list, because tool names have not been verified; check that roles can edit files before relying on it.
 - **Tools without sub-agents** (e.g. Cursor, Copilot) run roles sequentially in fresh chats, which weakens role independence.
 - **Read guards are best-effort.** Only Claude Code (ask rule) and Cursor (hard block) have tool-level guards; other tools follow the `AGENTS.md` rule, and terminal commands bypass tool guards everywhere.
-- **The framework summary is embedded in `bootstrap.sh`.** When this document changes, the summary in the script must be updated too (a generator script is a candidate improvement).
 - **The brand-new path depends on each ecosystem's generators** (e.g. official project creators); their output changes over time, so the walking skeleton is built by the agent, not templated by the script.
 - **Tested on Linux with GNU tools.** Scripts avoid bash 4 features and GNU-only options so they should run on macOS's bash 3.2 and BSD tools, but that has not been tested yet.
 
@@ -1062,7 +1074,6 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Language-specific tool choices | Done per project at bootstrap |
 | Application scaffolding (new app from scratch) | Partly done: bootstrap brand-new path ends at a walking skeleton; feature scaffolding stays out of scope |
 | Public repository URL for the full framework | Open: pass with `--framework-url` until set as the default |
-| Script to regenerate the embedded summary from this document | Candidate |
 | Exact command syntax per IDE beyond what `sync` generates | Deferred |
 | Metrics (cycle time, complexity points) | Rejected for now; revisit if velocity data is wanted |
 | Automated detection of removed comments | Deferred |
@@ -1118,7 +1129,6 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Strict mode | `gates_strict: true`; unconfigured gates fail |
 | Backlog | `docs/stories/backlog/`: approved story specs not yet started |
 | Budget tolerance | Percentage over a doc's line budget that only warns (default 10%) |
-| Framework summary | `docs/framework/SUMMARY.md`: the short version of this document that agents read |
 | Read guard | Tool setting that keeps agents out of a file (`.claude/settings.json` ask rule, `.cursorignore`) |
 | Observability module | Project-owned telemetry interface per area; the only code allowed to import vendor SDKs |
 | Fake telemetry | In-memory adapter used by tests to assert logs, metrics and spans |

@@ -19,10 +19,10 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.3.0"
+VERSION="1.4.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRAMEWORK_URL="https://github.com/<owner>/<framework-repo>"
-UPDATE_SUMMARY=0
+UPDATE_DOCS=0
 PROJECT_NAME=""
 TARGET_DIR="."
 AREAS="frontend backend"
@@ -30,19 +30,21 @@ CI="none"
 FORCE=0
 
 usage() {
-  sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR > 2 && /^# =+$/ { exit } NR > 2 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 
+need() { [ "$2" -ge 2 ] || { echo "Missing value for $1" >&2; exit 1; }; }
+URL_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --name)   PROJECT_NAME="${2:-}"; shift 2 ;;
-    --dir)    TARGET_DIR="${2:-}"; shift 2 ;;
-    --areas)  AREAS="${2:-}"; shift 2 ;;
-    --ci)     CI="${2:-}"; shift 2 ;;
+    --name)   need "$1" $#; PROJECT_NAME="$2"; shift 2 ;;
+    --dir)    need "$1" $#; TARGET_DIR="$2"; shift 2 ;;
+    --areas)  need "$1" $#; AREAS="$2"; shift 2 ;;
+    --ci)     need "$1" $#; CI="$2"; shift 2 ;;
     --force)  FORCE=1; shift ;;
-    --framework-url) FRAMEWORK_URL="${2:-}"; shift 2 ;;
-    --update-framework-docs) UPDATE_SUMMARY=1; shift ;;
+    --framework-url) need "$1" $#; FRAMEWORK_URL="$2"; URL_SET=1; shift 2 ;;
+    --update-framework-docs) UPDATE_DOCS=1; shift ;;
     -h|--help) usage 0 ;;
     --version) echo "$VERSION"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage 1 ;;
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
 done
 
 case "$CI" in github|none) ;; *) echo "--ci must be 'github' or 'none'" >&2; exit 1 ;; esac
+[ -n "$(printf '%s' "$AREAS" | tr -d '[:space:]')" ] || { echo "--areas needs at least one area name" >&2; exit 1; }
 for a in $AREAS; do
   case "$a" in *[!a-z0-9_-]*|"") echo "Invalid area name: '$a' (use lowercase letters, digits, - or _)" >&2; exit 1 ;; esac
 done
@@ -58,6 +61,11 @@ mkdir -p "$TARGET_DIR"
 cd "$TARGET_DIR"
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="$(sed -n '1s/^# \(.*\) — agent rules$/\1/p' AGENTS.md 2>/dev/null || true)"
 [ -n "$PROJECT_NAME" ] || PROJECT_NAME="$(basename "$(pwd)")"
+# Keep the framework link from an earlier run unless --framework-url is given
+if [ "$URL_SET" -eq 0 ] && [ -f README.md ]; then
+  prev_url="$(grep -m1 '^- Framework:' README.md | grep -oE 'https?://[^ )`]+' | head -n1 || true)"
+  [ -n "$prev_url" ] && FRAMEWORK_URL="$prev_url"
+fi
 
 MODULES_ROOTS=""
 for a in $AREAS; do MODULES_ROOTS="$MODULES_ROOTS $a/src"; done
@@ -96,196 +104,16 @@ write_file() {
 
 write_exec() { write_file "$1"; chmod +x "$1"; }
 
-# write_framework_docs — docs/framework/SUMMARY.md (agents) and FRAMEWORK.md (full design, humans)
+# append_line FILE LINE — add LINE once, keeping the file newline-terminated
+append_line() {
+  if [ -f "$1" ] && grep -qxF "$2" "$1"; then return 0; fi
+  if [ -s "$1" ] && [ -n "$(tail -c 1 "$1")" ]; then printf '\n' >> "$1"; fi
+  printf '%s\n' "$2" >> "$1"
+  printf '  update  %s (%s)\n' "$1" "$2"
+}
+
+# write_framework_docs — copy the full design to docs/framework/FRAMEWORK.md (for humans; agents are kept out)
 write_framework_docs() {
-write_file docs/framework/SUMMARY.md <<'__FILE__'
-# Framework summary
-
-> Summary of the **AI-Assisted Implementation Framework** v{{FRAMEWORK_VERSION}} for {{PROJECT_NAME}}.
-> **Agents: read this file, not `docs/framework/FRAMEWORK.md`.** Open the full design only when a human asks, and then only the section needed.
-> Full design, rationale, trade-offs and limitations: `docs/framework/FRAMEWORK.md` · {{FRAMEWORK_URL}}
-> Refresh after a framework release: `bash bootstrap.sh --update-framework-docs`
-
-## TL;DR
-AI agents do most implementation work; humans approve what to build and review a short summary, not every line.
-Workflows `/plan`, `/implement` and `/bug-fix` are run by an orchestrator that spawns five roles as separate agents
-(Planner, Tester, Builder, Refactorer, Reviewer).
-Deterministic scripts decide whether work can merge; AI is used for judgment, and code review is 100% AI.
-Agents never invent business rules: gaps become pending items that block merge.
-The best code is code that did not need to be written.
-
-## Principles
-1. Code is implemented behavior; docs hold rules, intentions and decisions.
-2. Docs are concise: TL;DR for humans, Detail for agents, line budgets enforced by script.
-3. Code–doc disagreements are recorded with evidence and surfaced, never silently resolved.
-4. Ask before implementation; do not keep interrupting after approval.
-5. Decide from evidence; unsupported new rules become merge-blocking pending items.
-6. CI is mandatory; humans review rules, decisions, risks and pending items.
-7. Less code wins: reuse search first (`Reuse:`), every new dependency justified (`Dependency:`).
-8. Deterministic over non-deterministic: if a script can check it, a script checks it.
-9. Always green: red gates are fixed or logged, never ignored.
-10. Everything that runs is observable (logs, metrics, traces) through a project-owned module.
-11. Token economy is a design constraint.
-
-## Workflows
-| Workflow | Roles, in order | Gates | Story spec |
-|---|---|---|---|
-| `/plan` | Planner (+ Reviewer optional) | Doc checks + observability | Writes it; approved specs go to `docs/stories/backlog/` |
-| `/implement` | Tester → Builder → Refactorer ⇄ gates → Reviewer | All, expensive ones selected by impact | Taken from `backlog/` |
-| `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer; Refactorer only if a structural gate fails | All, plus regression test | Optional |
-
-**No command given:** defect → `/bug-fix`; think or document → `/plan`; build something → `/implement`. The agent states its choice.
-
-**Orchestrator:** the session running the command (`.agents/orchestrator.md`). It spawns each role as a separate agent with only its inputs, collects handoff reports (status, did, why, files, commands, shortcuts, open, next), routes send-backs and never writes code itself. Sub-agents cannot talk to the human: they return `blocked` and the orchestrator asks. In `/plan` the Planner runs in the main session.
-
-**Send-backs and rounds:** the Refactorer sends the flow back to the Tester when code passes only because tests are weak; gate findings go to Tester (mutants), Builder (behavior, lint, security) or Refactorer (CRAP, duplication, size). One `loop_max_rounds` counter covers all of it; leftovers become pending items.
-
-## Roles
-| Role | Does | May change |
-|---|---|---|
-| Planner | Interviews, story specs, decisions, diagrams; decide mode for gaps; root cause for bugs | Docs only |
-| Tester | Tests from criteria before code; kills surviving mutants; asserts telemetry with the fake adapter | Tests, fixtures, fakes |
-| Builder | Simplest code that passes; hands off what, why and deliberate shortcuts; does not refactor | Production code |
-| Refactorer | Fresh-eyes structure pass: refactor, send back to Tester (weak tests), or no changes | Production code structure only |
-| Reviewer | Fresh-context review; PR summary; delegates doc drift to a small model | PR summary only |
-
-## Living docs
-| Doc | Where | Lifetime |
-|---|---|---|
-| Architecture map | `ARCHITECTURE.md` (Mermaid) | Permanent |
-| Domain rules and glossary | `docs/domain/<context>.md` | Permanent |
-| Decision records | `docs/decisions/DEC-<n>-<slug>.md` | Permanent; superseded, never rewritten |
-| Story specs | `docs/stories/` active · `backlog/` approved, not started · `archive/` done | Temporary |
-| Code rules and exceptions | `docs/engineering/` | Permanent |
-| Agent rules | `AGENTS.md` (source of generated tool files) | Permanent |
-| Framework | `docs/framework/SUMMARY.md` (agents) · `FRAMEWORK.md` (humans) | Refreshed on releases |
-
-Story lifecycle: proposed → approved (moved to `backlog/`) → in_progress (moved out) → implemented → archived (lasting rules promoted to domain docs). Budgets live in `.agents/config.md`, with 10% tolerance.
-
-## Rule tiers
-| Tier | Meaning | Waived by |
-|---|---|---|
-| P0 | Integrity and safety; blocks merge | A human, recorded as a decision |
-| P1 | Fix before merge | An entry in `docs/engineering/exceptions.md` |
-| P2 | Fix or record | Reviewer note |
-| P3 | Advisory (reviewer mentions at most 3) | Never blocks |
-
-Full rule list: `docs/engineering/code-rules.md`.
-
-## Observability
-- Instrument every entry point (handlers, jobs, consumers, CLI, UI journeys) and every outbound call (HTTP, DB, cache, queue, third parties).
-- Logs: structured with `timestamp`, `level`, `event`, `message`, `service`, `environment`, `trace_id`, `span_id`; business decisions log the rule ID.
-- Metrics: RED (rate, errors, duration) per entry point; bounded label cardinality; `<domain>_<thing>_<unit>` names.
-- Traces: every entry point starts or continues a trace; every outbound call is a span; W3C trace context.
-- Vendor SDKs only inside the observability module; tests use the fake telemetry adapter. Never secrets or personal data.
-
-## Gate sets
-| Workflow | Gates |
-|---|---|
-| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync |
-| `/implement` | basics, acceptance, traceability, coverage, mutation, CRAP, duplication, architecture, security, perf, diff rules, observability, docs |
-| `/bug-fix` | everything in `/implement` plus regression-test |
-
-Run: `scripts/gates/run --workflow <name>`. Stack commands: `scripts/gates/stack.conf`. Unconfigured gates warn until `gates_strict: true`.
-
-## Human review
-TL;DR · pending items · workflow and story spec · rules and decisions · discrepancies · tests changed · Reuse/Dependency · agent flow (rounds, send-backs) · observability added · risks · gate report · AI review.
-
-## Models and settings
-Per agent tool and tier in `.agents/config.md` (`claude_*`, `codex_*`, `antigravity_*`, `effort_*`); per agent in frontmatter (`tier`, `effort`, `max_turns`, `model_claude`, `model_codex`, `model_antigravity`). The orchestrator's settings live in `.agents/orchestrator.md`.
-
-## Decision log
-| ID | Decision | Why |
-|---|---|---|
-| D-01 | Portable template: Markdown, config and scripts in Git; agent/IDE-agnostic | Reuse across projects and tools without lock-in |
-| D-02 | Code = behavior; docs = rules, intentions, decisions | Avoid duplication and drift |
-| D-03 | Code–doc discrepancies are recorded and surfaced, never silently resolved | Either side may hold the intended rule |
-| D-04 | Interview before implementation; no repeated interruptions after approval | Resolve ambiguity when cheapest |
-| D-05 | Agent decisions from evidence; unsupported new rules become merge-blocking pending items | Prevent invented business rules |
-| D-06 | CI mandatory; human reviews rules, decisions, risks, pending items | Human attention where it matters |
-| D-07 | "Best code is code not written" with concrete mechanisms (reuse line, dependency line, reviewer) | Keep principle enforceable, not a slogan |
-| D-08 | Distinct workflows: `/plan`, `/implement`, `/bug-fix` (plus one-time bootstrap) | Different jobs need different depth; planning separated from building |
-| D-09 | Explicit command; when none is given, the agent picks the workflow from the request and says so | Low friction; the human can override |
-| D-10 | *(Superseded by D-50)* Four roles (Planner, Tester, Builder, Reviewer) replacing seven | Fewer contexts; gates replaced judgment roles |
-| D-11 | Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
-| D-12 | "Chunk" renamed **story spec** | Clearer; avoids confusion with RAG chunking |
-| D-13 | Story specs are temporary; lasting rules promoted to domain docs; specs archived | Prevent doc pile-up |
-| D-14 | Per-story workflow state lives in the spec, not a global state file | Avoid merge conflicts across branches |
-| D-15 | `ADDED` / `MODIFIED` / `REMOVED` tags on behavior in specs | Distinguish desired vs current behavior |
-| D-16 | Every living doc has TL;DR (human) + Detail (agent, authoritative) | Serve both audiences concisely |
-| D-17 | Size budgets for docs, enforced by script | "Concise" needs a number to be enforceable |
-| D-18 | `ARCHITECTURE.md` based on architecture.md, trimmed | Agent-oriented, proven sections |
-| D-19 | No Cucumber / executable feature files; Given/When/Then in specs, plain acceptance tests with criterion IDs | Avoid glue layer, step sprawl and hollow steps; see §18 |
-| D-20 | Mermaid for all diagrams; syntax validated | Text ↔ diagram, diffable, renderable, checkable |
-| D-21 | Deterministic tools preferred; AI only for code review (plus advisory doc drift) | Repeatable, cheap, cannot be argued with |
-| D-22 | Gates behind one entry point; CI thin wrapper; GitHub Actions initially | CI-agnostic |
-| D-23 | Bug fixes run all gates (incremental mutation, perf only with comparable env) | Tokens are not the cost; wall-clock and env stability are |
-| D-24 | Traceability only when a story spec exists | Bug fixes without a spec are not blocked |
-| D-25 | Doc drift: script + small-model isolated subtask, advisory | Keep large-model context clean |
-| D-26 | Model selection via frontmatter; tiers mapped in `.agents/config.md` | Exact control, one-line upgrades |
-| D-27 | `AGENTS.md` single source; adapters generated; sync check gate | Portability without drift |
-| D-28 | Clean code rules adopted from Akita/BigPowers, tiered P0–P3, each with an enforcer | Mechanical → gate; judgment → reviewer |
-| D-29 | Loop stops at no P0/P1 or N rounds; leftovers become pending items | Objective stop; no endless style loops |
-| D-30 | Reviewer reports P0–P2 + ≤ 3 P3; never what tools check | Short, non-pedantic review |
-| D-31 | Small functions inside, deep modules at boundaries | Reconcile Akita and Ousterhout |
-| D-32 | Inject/wrap only at I/O or volatile boundaries | Reconcile DI advice with "less code" |
-| D-33 | DRY applies to knowledge; rule of three for similar code | Avoid premature abstraction |
-| D-34 | Comments carry WHY and provenance links (`DEC-`, `ST-`, rule IDs) | Bridge code and docs; greppable drift detection |
-| D-35 | Errors include value, expected shape, fix hint — never secrets/PII | Agent debugging without leaking data |
-| D-36 | Always green; discovered defects fixed or logged; dismissive phrases banned | Red gates are never ignored |
-| D-37 | Test-to-pass edits forbidden; additions allowed; removed/changed lines need `DEC-` | Tests guard behavior |
-| D-38 | Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
-| D-39 | Front-end and back-end separate areas sharing domain, architecture, workflows and gates | Clear ownership, one foundation |
-| D-40 | `docs/stories/backlog/` holds approved, not-started specs; a script checks folder ↔ status | "What is ready to build" is visible at a glance |
-| D-41 | Doc budgets get 10% tolerance (warn), fail beyond; TL;DR has none | Avoid failing on a few lines while keeping docs short |
-| D-42 | `AGENTS.md` budget raised from 100 to 200 lines | Room for observability rules; still small enough to re-read every turn |
-| D-43 | *(Superseded by D-49)* Full framework doc lives in a public repo; projects get only a summary | Essentials in every project without copying the full design |
-| D-44 | Observability (logs, metrics, traces) mandatory for every entry point and outbound call, via a project-owned module; vendor SDKs only inside it | Operable, debuggable code; no vendor lock-in; telemetry testable with a fake |
-| D-45 | OpenTelemetry as the recommended default adapter; backend chosen at bootstrap | Vendor-neutral standard |
-| D-46 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
-| D-47 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
-| D-48 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
-| D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; agents read `SUMMARY.md` and open the full doc only on request, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens |
-| D-50 | Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
-| D-51 | An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
-| D-52 | Fixed **handoff report** for every role; send-backs restart the flow at the named role; one round counter (`loop_max_rounds`) covers send-backs and gate rounds | Predictable coordination; bounded loops |
-| D-53 | Roles restart fresh with the accumulated handoff log by default; resuming a role's previous agent is configurable (`resume_roles`) | Keep context without carrying one role's bias into the next run |
-| D-54 | Model, reasoning effort and turn limits configurable per agent tool for the orchestrator, roles and subtasks (frontmatter + tier defaults) | Each tool names models differently; exact control where supported |
-| D-55 | Adapters for Codex (`.codex/agents/*.toml`) and, opt-in, Antigravity (`.agents/agents/*.md`) | Native sub-agents in more tools without a framework like LangChain |
-| D-56 | In `/bug-fix`, the Refactorer runs only when a structural gate fails, on the touched code | Bug fixes stay minimal |
-| D-57 | Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
-
-## Glossary
-| Term | Meaning |
-|---|---|
-| Story spec | Short, temporary spec for one planned change (`ST-NNN`) |
-| Criterion ID | Acceptance criterion identifier, `ST-NNN-ACn` |
-| Rule ID | Business rule identifier in domain docs, e.g. `PAY-R3` |
-| Decision record | `DEC-NNN` file with options, evidence and choice |
-| Pending item | Anything needing a human; blocks automatic merge |
-| Discrepancy | Code and docs disagree; recorded, never silently resolved |
-| Gate | Deterministic check with fixed config, pass criteria and report |
-| Stack command | A gate whose command depends on the language/tooling (`stack.conf`) |
-| Framework check | A stack-neutral gate script shipped with the template |
-| Tier (rules) | P0–P3 severity of a rule violation |
-| Tier (models) | small / medium / large model class mapped to exact ids |
-| Orchestrator | The session running a workflow command; spawns roles as separate agents and routes handoffs |
-| Handoff report | Fixed block every role returns: status, did, why, files, commands, shortcuts, open, next |
-| Send-back | A role returning work to an earlier role; restarts the flow from there in a new round |
-| Round | One pass through the flow; send-backs and gate loops share the `loop_max_rounds` limit |
-| Doc drift | TL;DR or docs no longer supported by detail or code |
-| Adapter | Tool-specific agent file generated from `AGENTS.md` / `.agents/` |
-| Strict mode | `gates_strict: true`; unconfigured gates fail |
-| Backlog | `docs/stories/backlog/`: approved story specs not yet started |
-| Budget tolerance | Percentage over a doc's line budget that only warns (default 10%) |
-| Framework summary | `docs/framework/SUMMARY.md`: the short version of this document that agents read |
-| Read guard | Tool setting that keeps agents out of a file (`.claude/settings.json` ask rule, `.cursorignore`) |
-| Observability module | Project-owned telemetry interface per area; the only code allowed to import vendor SDKs |
-| Fake telemetry | In-memory adapter used by tests to assert logs, metrics and spans |
-| RED metrics | Rate, errors, duration — required for every entry point |
-| Walking skeleton | Smallest runnable app per area that passes every gate, with no features |
-| Brand-new path | Bootstrap branch for projects with no code and no stack chosen yet |
-__FILE__
 if [ -f "$SCRIPT_DIR/FRAMEWORK.md" ] && [ "$SCRIPT_DIR" != "$(pwd)/docs/framework" ]; then
   write_file docs/framework/FRAMEWORK.md < "$SCRIPT_DIR/FRAMEWORK.md"
 else
@@ -293,12 +121,12 @@ else
 # Framework design
 
 The full design document was not found next to bootstrap.sh. Get it from {{FRAMEWORK_URL}}
-and place it here. Agents: read docs/framework/SUMMARY.md instead.
+and place it here.
 __FILE__
 fi
 }
 
-if [ "$UPDATE_SUMMARY" -eq 1 ]; then
+if [ "$UPDATE_DOCS" -eq 1 ]; then
   FORCE=1
   write_framework_docs
   exit 0
@@ -317,7 +145,7 @@ write_file AGENTS.md <<'__FILE__'
 > Single source of agent rules. Tool files (CLAUDE.md, .claude/commands/, .claude/agents/, .codex/agents/,
 > .agents/agents/, .cursor/rules/, .github/copilot-instructions.md) are generated by `scripts/agents/sync`
 > — never edit them.
-> Framework summary (principles, workflows, decision log, glossary): docs/framework/SUMMARY.md.
+> Everything you need is in this file, .agents/ and the project docs.
 
 ## Project
 - What it is and how it is built: ARCHITECTURE.md (read the TL;DR first).
@@ -334,12 +162,13 @@ write_file AGENTS.md <<'__FILE__'
   as a separate agent; never write production code, tests or docs as the orchestrator.
 
 ## Never
-- Never open docs/framework/FRAMEWORK.md (~1,000 lines) unless a human asks. Read
-  docs/framework/SUMMARY.md instead. If asked for one detail, read only that section.
+- Never open docs/framework/FRAMEWORK.md (~1,100 lines of design rationale) unless a human asks.
+  If asked for one detail, read only that section.
 - Never invent a business rule. No evidence → pending item in the PR (blocks merge).
 - Never decide alone when code and docs disagree. Record both sides with evidence as a pending item.
-- Never change or delete existing test assertions without a DEC- reference. Adding tests is fine.
-- Never skip a test without a reason on the same line.
+- Never change, rename or delete existing tests without a decision: list its DEC- ID under
+  "## Tests changed" in the PR (or a `Tests-changed: DEC-<n>` commit trailer). Adding tests is fine.
+- Never skip or disable a test without `skip-reason: …` (or a DEC-/EX- ID) on the same line.
 - Never ignore a red gate. Not acceptable: "pre-existing", "unrelated", "not introduced by me",
   "out of scope". Fix it or log it as a pending item.
 - Never edit generated files.
@@ -357,7 +186,8 @@ write_file AGENTS.md <<'__FILE__'
   Keep existing comments.
 - Errors include the bad value, the expected shape and a fix hint.
 - Retry, timeout and fallback only when the story spec asks.
-- Refactor only when a gate threshold fails, not for taste.
+- Builder: do not refactor. Structure is the Refactorer's job, within its mandate
+  (.agents/roles/refactorer.md). Nobody refactors for taste.
 
 ## Tests
 - Test first. Confirm the test fails for the intended reason.
@@ -462,7 +292,7 @@ Built with the AI-Assisted Implementation Framework.
 
 - Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Agent rules: [AGENTS.md](AGENTS.md)
-- Framework: [summary](docs/framework/SUMMARY.md) · [full design](docs/framework/FRAMEWORK.md) · {{FRAMEWORK_URL}}
+- Framework: [design](docs/framework/FRAMEWORK.md) · {{FRAMEWORK_URL}}
 
 ## Commands
 | Command | Purpose |
@@ -616,7 +446,8 @@ state:
 - <…>
 
 ### Domain rules
-- <Rule IDs used or introduced; new rules are written in full here until promoted.>
+- Uses: <rule IDs from docs/domain/>
+- New: <one per line as "PREFIX-R<n>: rule in full"; promoted to docs/domain/ after implementation>
 
 ### Affected modules
 - <module> — <why>
@@ -674,37 +505,41 @@ P0 never, P1 fix before merge, P2 fix or record, P3 advisory. Thresholds live in
 |---|---|---|
 | Build, types, existing tests pass | P0 | Gates |
 | No secrets in repo | P0 | Secret scanner |
-| No secrets/PII in errors or logs | P0 | Reviewer |
-| Existing test assertions changed only with a decision ID | P0 | test-edits gate + reviewer |
-| No skipped tests without a reason | P0 | skipped-tests gate |
+| No secrets/PII in errors, logs, metric labels or span attributes | P0 | Reviewer |
+| Existing tests changed, renamed or deleted only with a decision listed under "Tests changed" | P0 | test-edits gate + reviewer |
+| No open pending items at merge | P0 | pending-items gate |
+| No skipped tests without `skip-reason:` (or a DEC-/EX- ID) on the same line | P0 | skipped-tests gate |
 | Module dependency rules | P1 | architecture gate |
 | Reuse search recorded (`Reuse:`) | P1 | pr-lines gate + reviewer |
 | New dependency justified (`Dependency:`) | P1 | pr-lines gate |
 | No pattern/abstraction without concrete need | P1 | Reviewer |
 | Inject/wrap only at I/O or volatile boundaries | P2 | Reviewer |
 | No dead or commented-out code | P1 | Linter |
+| Diff size reported | P3 | Gate report |
 | File size warn/max (config) | P2/P1 | file-size gate |
 | Function size warn/max (config) | P2/P1 | Linter |
 | Max nesting (config) | P1 | Linter |
 | CRAP below threshold | P1 | crap gate |
 | Max parameters (config) | P2 | Linter |
+| Small functions inside, narrow interfaces at module boundaries | P2 | Reviewer |
 | Strict types, no `any`, typed public API | P1 | Type checker |
 | No banned generic names | P1 | Linter |
 | Names reveal side effects; glossary terms | P2 | Reviewer |
 | Grep-unique names | P3 | Reviewer |
 | No duplicated knowledge | P1 | Reviewer |
 | Duplicated blocks above threshold | P1 | duplication gate |
+| Two similar blocks are fine; extract on the third | P3 | Reviewer |
 | Rule/decision/story references resolve | P1 | doc-refs gate |
 | Comments: WHY not WHAT; provenance; keep existing | P2 | Reviewer |
 | Public docstring: intent + one example | P2 | Linter + reviewer |
 | Errors: value, expected shape, fix hint | P2 | Reviewer |
+| Throw errors; no sentinel returns | P2 | Reviewer |
 | Structured logs; no raw prints in server code | P2 | Linter |
 | Defensive code only where the spec asks | P2 | Reviewer |
 | Tests through public interfaces, observable outcomes | P1 | mutation gate + reviewer |
 | Bug fix has a regression test | P1 | regression-test gate + reviewer |
 | Named fakes for external I/O | P3 | Reviewer |
 | Default formatter | P1 | format gate |
-| No secrets/PII in logs, metric labels, span attributes | P0 | Reviewer |
 | Telemetry vendor SDKs only inside the observability module | P1 | observability gate |
 | Observability module exists per configured area | P1 | observability gate |
 | Story spec Observability section filled | P1 | observability gate |
@@ -797,7 +632,7 @@ modules_roots: {{MODULES_ROOTS}}
 # Regexes (POSIX ERE; no \d, no \b)
 source_ext_regex: \.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|rb|php|cs|swift|scala|clj|cljs|ex|exs|vue|svelte|dart)$
 test_regex: (^|/)(tests?|__tests__|specs?|e2e|acceptance)/|[._-](test|spec)s?\.[a-zA-Z]+$|(^|/)test_[^/]*\.py$|[a-z0-9]Tests?\.(java|kt|cs|scala|swift)$
-manifest_regex: (^|/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle|build\.gradle\.kts|Gemfile|composer\.json|[^/]*\.csproj|pubspec\.yaml)$
+manifest_regex: (^|/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle|build\.gradle\.kts|Gemfile|composer\.json|[^/]*\.csproj|pubspec\.yaml|mix\.exs|Package\.swift|deps\.edn|project\.clj|build\.sbt)$
 skip_regex: \.skip\(|(^|[^a-zA-Z_])(xit|xdescribe|xtest)\(|@Ignore|@Disabled|pytest\.mark\.skip|unittest\.skip|t\.Skip\(|#\[ignore\]
 # Observability (filled at bootstrap). Space-separated module paths; vendor regex = imports allowed only there.
 observability_modules:
@@ -844,7 +679,6 @@ name: orchestrator
 kind: orchestrator
 tier: large
 effort: high
-max_turns:
 model_claude:
 model_codex:
 model_antigravity:
@@ -860,8 +694,13 @@ You are the session that received a workflow command. You coordinate; you do not
   far, and the files it needs. Never pass your own reasoning.
 - If the tool cannot spawn agents, run the role yourself in a new chat or cleared context with only those
   inputs, and say so in the PR.
-- Sub-agents cannot talk to the human. A role that needs an answer returns `status: blocked` with the
-  question; ask the human and run the role again with the answer.
+- Sub-agents cannot talk to the human. A role that cannot continue returns `status: blocked` and names
+  who can unblock it in `blocked_on`:
+  - `planner` — a gap in the spec or a business-rule question. Spawn the Planner in decide mode. If it
+    finds no evidence, record a pending item and continue with the safest reversible option; do not
+    interrupt the human after the spec was approved.
+  - `human` — only a human can answer (access, credentials, an external fact). Ask, then run the role
+    again with the answer.
   Exception: in /plan the Planner runs in this session, because the interview is interactive.
 - Never write production code, tests or docs. You change only the story spec's `status` and `state`.
 - Append every handoff report to `.agents/runs/<story-or-task-id>.md`.
@@ -878,14 +717,19 @@ commands: <command> → <result>
 shortcuts: <deliberate simplifications, and why>
 open: <questions, risks, pending items>
 next: <suggested role> — <reason>
+blocked_on: <planner | human>   (only when status is blocked)
 ```
 
 ## Routing
 - `send-back` → restart the flow at the named role; increment `loop_round`; pass the full handoff log.
 - Gate findings: surviving mutants or coverage gaps → Tester; behavior, lint, security → Builder;
   CRAP, duplication, size → Refactorer.
-- `loop_max_rounds` (.agents/config.md) counts send-backs and gate rounds together. At the limit, stop
-  and turn everything open into pending items.
+- Reviewer P0/P1 findings are routed the same way (tests → Tester; behavior → Builder; structure →
+  Refactorer; docs or rules → Planner), count as a new round, and end with a fresh Reviewer.
+- `loop_max_rounds` (.agents/config.md) counts send-backs, gate rounds and review rounds together. At
+  the limit, stop and turn everything open into pending items.
+- No story spec (e.g. a bug fix without one): keep `round: <n>` as the first line of
+  `.agents/runs/<task-id>.md` instead of the spec's `state`.
 - `resume_roles` in .agents/config.md: `false` (default) → always spawn a fresh agent and pass the full
   handoff log; `true` → resume the role's previous agent where the tool supports it (fall back to fresh
   if it cannot be resumed).
@@ -1002,16 +846,20 @@ write_file .agents/workflows/bootstrap.md <<'__FILE__'
 ---
 name: bootstrap
 kind: workflow
+orchestrated: false
 description: One-time setup after bootstrap.sh — brand-new or existing project, stack and observability choices, docs, deterministic tools, strict gates.
-roles: [planner]
+roles: []
 gates: scripts/gates/run --scope all
 ---
 # Bootstrap (one time)
 
 `bootstrap.sh` created the skeleton. This workflow does the parts that need judgment.
-Ask one question at a time. Do not write business features. Do not invent business rules.
-Read docs/framework/SUMMARY.md first. Open docs/framework/FRAMEWORK.md only for a specific
-detail, and read only that section (grep the heading, then read that range).
+It runs in this session and is **not orchestrated**: the orchestrator and role restrictions do not apply.
+It may change docs, `.agents/config.md`, `scripts/gates/stack.conf`, CI files, and create the walking
+skeleton code and the observability module. Ask one question at a time. Do not write business features.
+Do not invent business rules.
+Read only the sections of docs/framework/FRAMEWORK.md you need for a step (grep the heading, then read
+that range); never load the whole file.
 
 ## 0. First question
 Look at the folder (bootstrap.sh printed whether source code was detected), then ask:
@@ -1110,7 +958,7 @@ Production code, tests, gate configuration.
 
 ## Handoff
 Return the handoff report from .agents/orchestrator.md. Include: spec path, decisions created, open questions.
-Need an answer from the human → `status: blocked` with the question.
+Need an answer only a human can give → `status: blocked`, `blocked_on: human`, with the question.
 __FILE__
 
 write_file .agents/roles/tester.md <<'__FILE__'
@@ -1134,7 +982,7 @@ not write its tests.
 Tests, fixtures, named fakes for external I/O.
 
 ## Must not change
-Production code. Existing test assertions without a decision ID in the PR.
+Production code. Existing test assertions without a decision listed under "## Tests changed" in the PR.
 
 ## Before code (black-box)
 1. Read the story spec criteria (or the bug report).
@@ -1194,7 +1042,7 @@ Tests and their assertions; business rules; generated files; the story spec (the
 
 ## Rules
 - Follow AGENTS.md code rules.
-- A gap in the spec → `status: blocked`; the Planner decides. Never invent the rule.
+- A gap in the spec → `status: blocked`, `blocked_on: planner`. Never invent the rule.
 - Code and docs disagree → record a discrepancy; do not "fix" either silently.
 - In /bug-fix: if the fix shows the root cause was wrong → `status: send-back`, next: planner.
 
@@ -1308,7 +1156,7 @@ description: Load the minimum context for a task — TL;DRs first, details only 
 3. Read the Detail section only for contexts the task touches.
 4. Search (grep) for related rule IDs, decision IDs and story IDs instead of reading whole folders.
 5. Open code files only after you know which module they belong to.
-6. Framework questions: docs/framework/SUMMARY.md. Never load docs/framework/FRAMEWORK.md whole.
+6. Never load docs/framework/FRAMEWORK.md: AGENTS.md and .agents/ hold the rules and procedures.
 
 Stop when you can name: affected modules, rules involved, decisions that apply, open questions.
 __FILE__
@@ -1446,7 +1294,8 @@ __FILE__
 write_file scripts/gates/lib.sh <<'__FILE__'
 #!/usr/bin/env bash
 # Shared helpers for gate scripts. Sourced, never executed directly.
-# Portable: bash 3.2+, GNU or BSD tools.
+# Portable: bash 3.2+, GNU or BSD tools. File lists are newline-separated; loop over them with
+# `while IFS= read -r f; do …; done < <(…)` so paths with spaces work and counters survive.
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 CONFIG="$ROOT/.agents/config.md"
@@ -1455,11 +1304,17 @@ if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then IS_GIT=1
 
 # Check exit codes: 0 pass · 1 fail · 2 warn · 3 skip
 
-# fm_get FILE KEY — top-level key from a file's YAML frontmatter
+# fm_get FILE KEY — top-level key from a file's YAML frontmatter (exact key match; empty if absent)
 fm_get() {
   [ -f "$1" ] || return 0
-  awk 'NR==1 { if ($0 != "---") exit; next } $0 == "---" { exit } { print }' "$1" \
-    | grep -E "^$2:" | head -n1 | sed -E "s/^$2:[[:space:]]*//; s/[[:space:]]+$//; s/^\"(.*)\"$/\1/"
+  awk -v k="$2" '
+    NR == 1 { if ($0 != "---") exit; next }
+    $0 == "---" { exit }
+    index($0, k ":") == 1 {
+      v = substr($0, length(k) + 2); sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+      if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+      print v; exit
+    }' "$1"
 }
 
 # cfg KEY [DEFAULT] — value from .agents/config.md frontmatter
@@ -1470,9 +1325,8 @@ cfg() {
 }
 
 say()  { printf '%s\n' "$*"; }
-info() { printf '  %s\n' "$*"; }
 
-# list_files [DIR...] — tracked + untracked, not ignored; relative to ROOT
+# list_files [PATH...] — tracked + untracked, not ignored; relative to ROOT; one per line
 list_files() {
   if [ "$IS_GIT" -eq 1 ]; then
     { git -C "$ROOT" ls-files -- "$@"; git -C "$ROOT" ls-files --others --exclude-standard -- "$@"; } | sort -u
@@ -1483,11 +1337,13 @@ list_files() {
   fi
 }
 
-# merge_base — commit to diff against (GATES_BASE env, then origin/<base>, then <base>), else empty tree
+# merge_base — commit to diff against: GATES_BASE if set; else origin/<base_branch>, then <base_branch>;
+# else the empty tree (first commit, no base)
 merge_base() {
-  local base ref mb
-  base="${GATES_BASE:-$(cfg base_branch main)}"
-  for ref in "$base" "origin/$base"; do
+  local ref mb base refs
+  base="$(cfg base_branch main)"
+  if [ -n "${GATES_BASE:-}" ]; then refs="$GATES_BASE"; else refs="origin/$base $base"; fi
+  for ref in $refs; do
     if git -C "$ROOT" rev-parse --verify -q "$ref" >/dev/null 2>&1; then
       mb="$(git -C "$ROOT" merge-base HEAD "$ref" 2>/dev/null)" && { printf '%s' "$mb"; return; }
     fi
@@ -1495,18 +1351,29 @@ merge_base() {
   git -C "$ROOT" hash-object -t tree /dev/null
 }
 
-# changed_files — added/copied/modified/renamed since merge base, plus untracked
+# changed_files — added/copied/modified since merge base (renames count as added), plus untracked
 changed_files() {
   [ "$IS_GIT" -eq 1 ] || return 0
   local mb; mb="$(merge_base)"
-  { git -C "$ROOT" diff --name-only --diff-filter=ACMR "$mb" 2>/dev/null
+  { git -C "$ROOT" diff --no-renames --name-only --diff-filter=ACM "$mb" 2>/dev/null
     git -C "$ROOT" ls-files --others --exclude-standard; } | sort -u
 }
 
 # scope_files — CHANGED_FILES or all files, depending on GATE_SCOPE
 scope_files() {
-  if [ "${GATE_SCOPE:-changed}" = "all" ] || [ "$IS_GIT" -eq 0 ]; then list_files; else printf '%s\n' "${CHANGED_FILES:-}"; fi
+  if [ "${GATE_SCOPE:-changed}" = "all" ] || [ "$IS_GIT" -eq 0 ]; then list_files
+  else printf '%s\n' "${CHANGED_FILES:-}" | grep -v '^$' || true; fi
 }
+
+# in_areas PATH — true if PATH is inside one of the configured areas
+in_areas() {
+  local a
+  for a in $(cfg areas); do case "$1" in "$a"/*) return 0 ;; esac; done
+  return 1
+}
+
+# area_files — area files in scope, one per line
+area_files() { scope_files | while IFS= read -r f; do in_areas "$f" && printf '%s\n' "$f"; done; return 0; }
 
 # module_of PATH — "<root>/<segment>" for files under modules_roots, empty otherwise
 module_of() {
@@ -1520,6 +1387,16 @@ module_of() {
   done
 }
 
+# excepted RULE PATH — true if docs/engineering/exceptions.md waives RULE for PATH
+# (cells are trimmed; surrounding backticks are ignored)
+excepted() {
+  [ -f "$ROOT/docs/engineering/exceptions.md" ] || return 1
+  awk -F'|' -v r="$1" -v p="$2" '
+    function clean(s) { gsub(/^[[:space:]`]+|[[:space:]`]+$/, "", s); return s }
+    /^\|[[:space:]]*`?EX-[0-9]+/ { if (clean($3) == r && clean($4) == p) { found = 1; exit } }
+    END { exit found ? 0 : 1 }' "$ROOT/docs/engineering/exceptions.md"
+}
+
 # pr_body — contents of PR_BODY_FILE (may be empty)
 pr_body() { [ -n "${PR_BODY_FILE:-}" ] && [ -s "$PR_BODY_FILE" ] && cat "$PR_BODY_FILE"; return 0; }
 
@@ -1530,7 +1407,7 @@ commit_messages() {
   git -C "$ROOT" log --format=%B "$mb..HEAD" 2>/dev/null || true
 }
 
-# living_docs — docs subject to TL;DR/Detail structure and budgets
+# living_docs — docs subject to TL;DR/Detail structure and budgets, one per line
 living_docs() {
   list_files ARCHITECTURE.md docs/domain docs/decisions docs/stories \
     | grep -E '\.md$' | grep -vE '(^|/)_template\.md$|^docs/stories/archive/|^docs/stories/(.*/)?README\.md$' || true
@@ -1540,6 +1417,9 @@ living_docs() {
 tldr_lines() {
   awk '/^## TL;DR/ { s=1; next } /^## / { if (s) exit } s && NF { n++ } END { print n+0 }' "$1"
 }
+
+# line_count FILE — number of lines (portable)
+line_count() { awk 'END { print NR }' "$1"; }
 __FILE__
 
 write_exec scripts/gates/run <<'__FILE__'
@@ -1547,9 +1427,10 @@ write_exec scripts/gates/run <<'__FILE__'
 # Single entry point for all gates. Same command locally, in agent sessions and in CI.
 #
 #   scripts/gates/run [--workflow plan|implement|bug-fix|auto]
-#                     [--scope changed|all] [--pr-body FILE] [--only GATE] [--list]
+#                     [--scope changed|all] [--pr-body FILE] [--only "GATE [GATE…]"] [--list]
 #
 # --workflow auto reads "Workflow: <name>" from the PR body (default: implement).
+# A plan run that changes files outside docs/ is checked with the implement gate set.
 # Exit 0 when no gate fails. Report: .gates/report.md
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1559,14 +1440,15 @@ cd "$ROOT" || exit 1
 
 WORKFLOW="implement"; GATE_SCOPE="changed"; ONLY=""; LIST=0
 PR_BODY_FILE="${PR_BODY_FILE:-}"
+need() { [ "$2" -ge 2 ] || { echo "Missing value for $1" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --workflow) WORKFLOW="${2:-}"; shift 2 ;;
-    --scope)    GATE_SCOPE="${2:-}"; shift 2 ;;
-    --pr-body)  PR_BODY_FILE="${2:-}"; shift 2 ;;
-    --only)     ONLY="${2:-}"; shift 2 ;;
+    --workflow) need "$1" $#; WORKFLOW="$2"; shift 2 ;;
+    --scope)    need "$1" $#; GATE_SCOPE="$2"; shift 2 ;;
+    --pr-body)  need "$1" $#; PR_BODY_FILE="$2"; shift 2 ;;
+    --only)     need "$1" $#; ONLY="$2"; shift 2 ;;
     --list)     LIST=1; shift ;;
-    -h|--help)  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -1581,6 +1463,16 @@ case "$GATE_SCOPE" in changed|all) ;; *) echo "Unknown scope: $GATE_SCOPE" >&2; 
 
 CHANGED_FILES="$(changed_files)"
 CHANGED_MODULES="$(printf '%s\n' "$CHANGED_FILES" | while IFS= read -r f; do [ -n "$f" ] && module_of "$f" && echo; done | grep -v '^$' | sort -u)"
+
+# /plan only changes docs. Anything else in the diff gets the implement gate set.
+if [ "$WORKFLOW" = "plan" ] && [ "$IS_GIT" -eq 1 ]; then
+  non_docs="$(printf '%s\n' "$CHANGED_FILES" | grep -v '^$' | grep -vE '^docs/|^ARCHITECTURE\.md$|^README\.md$' || true)"
+  if [ -n "$non_docs" ]; then
+    echo "note: plan changes only docs, but other files changed — using the implement gate set:"
+    printf '%s\n' "$non_docs" | head -n 5 | sed 's/^/  /'
+    WORKFLOW="implement"
+  fi
+fi
 export ROOT GATE_SCOPE PR_BODY_FILE CHANGED_FILES CHANGED_MODULES
 export GATE_WORKFLOW="$WORKFLOW"
 
@@ -1595,11 +1487,14 @@ QUALITY="coverage mutation crap duplication architecture"
 BEHAVIOR="acceptance traceability"
 DIFF="file-size test-edits skipped-tests pr-lines"
 case "$WORKFLOW" in
-  plan)           GATES="$DOCS observability" ;;
-  implement)      GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF observability $DOCS" ;;
-  bug-fix)        GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF regression-test observability $DOCS" ;;
+  plan)      GATES="$DOCS observability pending-items" ;;
+  implement) GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF observability $DOCS pending-items" ;;
+  bug-fix)   GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF regression-test observability $DOCS pending-items" ;;
 esac
 [ -n "$ONLY" ] && GATES="$ONLY"
+for g in $GATES; do
+  case "$g" in *[!a-z0-9-]*|-*) echo "Invalid gate name: $g" >&2; exit 2 ;; esac
+done
 if [ "$LIST" -eq 1 ]; then for g in $GATES; do echo "$g"; done; exit 0; fi
 
 stack_var() {
@@ -1635,7 +1530,7 @@ run_gate() {
       return
     fi
     bash -c "$cmd" >"$log" 2>&1; rc=$?
-    [ "$rc" -eq 0 ] && record "$g" PASS "" || { record "$g" FAIL "exit $rc — see $log"; FAILS=$((FAILS+1)); }
+    if [ "$rc" -eq 0 ]; then record "$g" PASS ""; else record "$g" FAIL "exit $rc — see $log"; FAILS=$((FAILS+1)); fi
     return
   fi
   if [ ! -f "$HERE/checks/$g.sh" ]; then record "$g" FAIL "unknown gate"; FAILS=$((FAILS+1)); return; fi
@@ -1662,10 +1557,10 @@ for g in $GATES; do run_gate "$g"; done
   printf '%s' "$RESULTS" | while IFS='|' read -r g r n; do [ -n "$g" ] && echo "| $g | $r | $n |"; done
   echo
   for g in $GATES; do
-    if grep -qE "^$g\|(FAIL|WARN)\|" <<EOF
-$RESULTS
-EOF
-    then echo "<details><summary>$g</summary>"; echo; echo '```'; tail -n 40 "$LOGDIR/$g.log" 2>/dev/null; echo '```'; echo "</details>"; fi
+    [ -s "$LOGDIR/$g.log" ] || continue
+    if printf '%s' "$RESULTS" | grep -qE "^$g\|(FAIL|WARN)\|"; then
+      echo "<details><summary>$g</summary>"; echo; echo '```'; tail -n 40 "$LOGDIR/$g.log"; echo '```'; echo "</details>"
+    fi
   done
 } > .gates/report.md
 
@@ -1703,12 +1598,14 @@ __FILE__
 
 write_file scripts/gates/checks/docs-structure.sh <<'__FILE__'
 #!/usr/bin/env bash
-# Every living doc has "## TL;DR" (1..doc_tldr_max non-empty lines) and "## Detail".
+# Every living doc has "## TL;DR" (1..doc_tldr_max non-empty lines) and "## Detail";
+# story specs sit in the folder that matches their status.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 max="$(cfg doc_tldr_max 5)"; fails=0; warns=0; n=0
-for f in $(living_docs); do
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
   n=$((n+1))
-  grep -qE '^## TL;DR' "$f" || { say "FAIL $f: missing '## TL;DR'"; fails=$((fails+1)); continue; }
+  if ! grep -qE '^## TL;DR' "$f"; then say "FAIL $f: missing '## TL;DR'"; fails=$((fails+1)); continue; fi
   grep -qE '^## Detail' "$f" || { say "FAIL $f: missing '## Detail'"; fails=$((fails+1)); }
   l="$(tldr_lines "$f")"
   if [ "$l" -eq 0 ]; then say "FAIL $f: TL;DR is empty"; fails=$((fails+1))
@@ -1716,22 +1613,23 @@ for f in $(living_docs); do
   if awk '/^## TL;DR/{s=1;next} /^## /{if(s)exit} s' "$f" | grep -qE '^<.*>$'; then
     say "WARN $f: TL;DR still holds a template placeholder"; warns=$((warns+1))
   fi
-done
-# Story status must match its folder
-for f in $(living_docs | grep -E '^docs/stories/'); do
-  st="$(fm_get "$f" status)"
   case "$f" in
-    docs/stories/backlog/*)
-      [ "$st" = "approved" ] || { say "FAIL $f: status '$st' in backlog/ (only 'approved' belongs there)"; fails=$((fails+1)); } ;;
-    docs/stories/*/*) say "FAIL $f: unexpected folder (use docs/stories/, backlog/ or archive/)"; fails=$((fails+1)) ;;
-    *)
-      case "$st" in
-        proposed|in_progress|pending|implemented) ;;
-        approved) say "FAIL $f: approved specs belong in docs/stories/backlog/"; fails=$((fails+1)) ;;
-        *) say "FAIL $f: unknown status '$st'"; fails=$((fails+1)) ;;
+    docs/stories/*)
+      st="$(fm_get "$f" status)"
+      case "$f" in
+        docs/stories/backlog/*/*|docs/stories/*/*/*) say "FAIL $f: unexpected folder (use docs/stories/, backlog/ or archive/)"; fails=$((fails+1)) ;;
+        docs/stories/backlog/*)
+          [ "$st" = "approved" ] || { say "FAIL $f: status '$st' in backlog/ (only 'approved' belongs there)"; fails=$((fails+1)); } ;;
+        docs/stories/*/*) say "FAIL $f: unexpected folder (use docs/stories/, backlog/ or archive/)"; fails=$((fails+1)) ;;
+        *)
+          case "$st" in
+            proposed|in_progress|pending|implemented) ;;
+            approved) say "FAIL $f: approved specs belong in docs/stories/backlog/"; fails=$((fails+1)) ;;
+            *) say "FAIL $f: unknown status '$st'"; fails=$((fails+1)) ;;
+          esac ;;
       esac ;;
   esac
-done
+done < <(living_docs)
 [ "$fails" -gt 0 ] && { say "$fails structure problem(s) in $n docs"; exit 1; }
 [ "$warns" -gt 0 ] && { say "$n docs checked, $warns unfilled placeholder(s)"; exit 2; }
 say "$n docs checked"
@@ -1745,20 +1643,20 @@ write_file scripts/gates/checks/docs-size.sh <<'__FILE__'
 tol="$(cfg budget_tolerance_pct 10)"; fails=0; warns=0; n=0
 budget_for() {
   case "$1" in
-    AGENTS.md) cfg agents_md_max 100 ;;
+    AGENTS.md) cfg agents_md_max 200 ;;
     ARCHITECTURE.md) cfg architecture_max 300 ;;
     docs/stories/*) cfg story_spec_max 150 ;;
     docs/decisions/*) cfg decision_max 80 ;;
     docs/domain/*) cfg domain_doc_max 200 ;;
   esac
 }
-for f in AGENTS.md $(living_docs); do
+while IFS= read -r f; do
   [ -f "$f" ] || continue
   n=$((n+1)); b="$(budget_for "$f")"; [ -n "$b" ] || continue
-  l="$(awk 'END{print NR}' "$f")"; hard=$(( b + b * tol / 100 ))
+  l="$(line_count "$f")"; hard=$(( b + b * tol / 100 ))
   if [ "$l" -gt "$hard" ]; then say "FAIL $f: $l lines (budget $b, hard limit $hard with ${tol}% tolerance) — split it"; fails=$((fails+1))
   elif [ "$l" -gt "$b" ]; then say "WARN $f: $l lines (budget $b; within ${tol}% tolerance)"; warns=$((warns+1)); fi
-done
+done < <({ echo AGENTS.md; living_docs; })
 [ "$fails" -gt 0 ] && { say "$fails doc(s) over the hard limit"; exit 1; }
 [ "$warns" -gt 0 ] && { say "$n docs checked, $warns within tolerance"; exit 2; }
 say "$n docs within budget"
@@ -1768,74 +1666,91 @@ write_file scripts/gates/checks/doc-refs.sh <<'__FILE__'
 #!/usr/bin/env bash
 # Decision, story, rule and exception IDs referenced in code and living docs exist;
 # repo paths mentioned in living docs exist.
+# A rule ID is *defined* only in a domain doc's Rules table (first cell) or as "<ID>: <rule>" in a story
+# spec; every other mention is a reference that must resolve to a definition.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+RID='[A-Z]{2,6}-R[0-9]+'
 
 list_files docs/decisions | grep -oE 'DEC-[0-9]+' | sort -u > "$tmp/dec"
 list_files docs/stories   | grep -oE 'ST-[0-9]+'  | sort -u > "$tmp/st"
-{ for f in $(list_files docs/domain docs/stories | grep -E '\.md$' | grep -v '_template\.md$'); do
-    grep -oE '[A-Z]{2,6}-R[0-9]+' "$f"; done; } 2>/dev/null | sort -u > "$tmp/rules"
-grep -oE '^\| *EX-[0-9]+' docs/engineering/exceptions.md 2>/dev/null | grep -oE 'EX-[0-9]+' | sort -u > "$tmp/ex"
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  grep -oE "^\|[[:space:]]*\`?$RID" "$f" | grep -oE "$RID"
+  grep -oE "$RID\`?:" "$f" | grep -oE "$RID"
+done < <(list_files docs/domain docs/stories | grep -E '\.md$' | grep -vE '_template\.md$|^docs/stories/archive/') \
+  | sort -u > "$tmp/rules"
+grep -oE '^\|[[:space:]]*`?EX-[0-9]+' docs/engineering/exceptions.md 2>/dev/null | grep -oE 'EX-[0-9]+' | sort -u > "$tmp/ex"
 
-scan="$( { for a in $(cfg areas); do list_files "$a"; done; living_docs; } | grep -v '_template\.md$' | sort -u)"
-check() { # pattern list-file label
-  local hits
-  hits="$(printf '%s\n' "$scan" | while IFS= read -r f; do [ -f "$f" ] && grep -IHnoE "$1" "$f" 2>/dev/null; done)"
-  [ -n "$hits" ] || return 0
-  printf '%s\n' "$hits" | while IFS= read -r h; do
-    id="${h##*:}"
-    grep -qxF "$id" "$2" || echo "FAIL ${h%:*}: $3 $id does not exist"
-  done
+{ while IFS= read -r a; do list_files "$a"; done < <(cfg areas | tr ' ' '\n'); living_docs; } \
+  | grep -v '_template\.md$' | sort -u > "$tmp/scan"
+
+: > "$tmp/out"
+check() { # pattern id-list label
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    grep -InoE "$1" "$f" 2>/dev/null | while IFS= read -r h; do
+      id="${h#*:}"; line="${h%%:*}"
+      grep -qxF "$id" "$2" || echo "FAIL $f:$line: $3 $id does not exist"
+    done
+  done < "$tmp/scan" >> "$tmp/out"
 }
-out="$( check 'DEC-[0-9]+' "$tmp/dec" decision
-        check 'ST-[0-9]+' "$tmp/st" story
-        check '[A-Z]{2,6}-R[0-9]+' "$tmp/rules" rule
-        check 'EX-[0-9]+' "$tmp/ex" exception )"
+check 'DEC-[0-9]+' "$tmp/dec" decision
+check 'ST-[0-9]+' "$tmp/st" story
+check "$RID" "$tmp/rules" rule
+check 'EX-[0-9]+' "$tmp/ex" exception
 
 # Paths in backticks inside living docs
 roots="docs scripts .agents $(cfg areas)"
-for f in $(living_docs); do
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
   grep -noE '`[^` ]+`' "$f" 2>/dev/null | while IFS= read -r m; do
     line="${m%%:*}"; p="${m#*:}"; p="${p#\`}"; p="${p%\`}"
     case "$p" in *'<'*|*'*'*|*'{'*|*'$'*|*'('*|http*) continue ;; esac
     first="${p%%/*}"; [ "$first" != "$p" ] || continue
     for r in $roots; do
-      if [ "$first" = "$r" ]; then [ -e "$p" ] || echo "FAIL $f:$line: path $p does not exist"; fi
+      if [ "$first" = "$r" ] && [ ! -e "$p" ]; then echo "FAIL $f:$line: path $p does not exist"; fi
     done
   done
-done > "$tmp/paths"
+done < <(living_docs) >> "$tmp/out"
 
-all="$(printf '%s\n' "$out"; cat "$tmp/paths")"
-all="$(printf '%s\n' "$all" | grep -v '^$' || true)"
-if [ -n "$all" ]; then printf '%s\n' "$all"; say "$(printf '%s\n' "$all" | wc -l | tr -d ' ') broken reference(s)"; exit 1; fi
+if [ -s "$tmp/out" ]; then cat "$tmp/out"; say "$(grep -c . "$tmp/out") broken reference(s)"; exit 1; fi
 
 # Expired exceptions
 today="$(date +%Y-%m-%d)"
-exp="$(grep -E '^\| *EX-[0-9]+' docs/engineering/exceptions.md 2>/dev/null \
-  | awk -F'|' -v t="$today" '{ gsub(/ /,"",$2); gsub(/ /,"",$6); if ($6 != "" && $6 < t) print $2" (review by "$6")" }')"
-if [ -n "$exp" ]; then printf 'WARN expired exception: %s\n' $exp; say "references ok; expired exception(s) need review"; exit 2; fi
+exp="$(awk -F'|' -v t="$today" '
+  function clean(s) { gsub(/^[[:space:]`]+|[[:space:]`]+$/, "", s); return s }
+  /^\|[[:space:]]*`?EX-[0-9]+/ { d = clean($6); if (d != "" && d < t) print clean($2) " (review by " d ")" }' \
+  docs/engineering/exceptions.md 2>/dev/null)"
+if [ -n "$exp" ]; then
+  printf '%s\n' "$exp" | sed 's/^/WARN expired exception: /'
+  say "references ok; expired exception(s) need review"; exit 2
+fi
 say "all references resolve"
 __FILE__
 
 write_file scripts/gates/checks/mermaid.sh <<'__FILE__'
 #!/usr/bin/env bash
-# Mermaid blocks in living docs and the framework summary parse (requires mmdc).
+# Mermaid blocks in living docs and docs/framework parse (requires mmdc).
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 command -v mmdc >/dev/null 2>&1 || { say "mmdc not installed (npm i -g @mermaid-js/mermaid-cli) — skipped"; exit 3; }
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 fails=0; n=0
-for f in $(living_docs) $(list_files docs/framework | grep -E '\.md$'); do
-  awk -v out="$tmp/b" -v src="$f" '
-    /^```mermaid/ { i++; fn=out "-" i ".mmd"; inb=1; print src > (fn ".src"); next }
-    /^```/ && inb { inb=0; close(fn); next }
+while IFS= read -r f; do
+  [ -f "$f" ] || continue
+  rm -f "$tmp"/b-*.mmd
+  awk -v out="$tmp/b" '
+    /^```mermaid/ { i++; fn = out "-" i ".mmd"; inb = 1; next }
+    /^```/ && inb { inb = 0; close(fn); next }
     inb { print > fn }' "$f"
   for b in "$tmp"/b-*.mmd; do
     [ -f "$b" ] || continue
     n=$((n+1))
-    mmdc -q -i "$b" -o "$tmp/out.svg" >/dev/null 2>"$tmp/err" || { say "FAIL $f: invalid mermaid block"; sed 's/^/    /' "$tmp/err" | head -n 5; fails=$((fails+1)); }
-    rm -f "$b" "$b.src"
+    if ! mmdc -q -i "$b" -o "$tmp/out.svg" >/dev/null 2>"$tmp/err"; then
+      say "FAIL $f: invalid mermaid block"; sed 's/^/    /' "$tmp/err" | head -n 5; fails=$((fails+1))
+    fi
   done
-done
+done < <({ living_docs; list_files docs/framework | grep -E '\.md$'; })
 [ "$fails" -gt 0 ] && { say "$fails invalid diagram(s)"; exit 1; }
 say "$n diagram(s) valid"
 __FILE__
@@ -1853,17 +1768,15 @@ write_file scripts/gates/checks/file-size.sh <<'__FILE__'
 # Source files stay under file_lines_warn (P2) / file_lines_max (P1), unless excepted.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 warn="$(cfg file_lines_warn 300)"; max="$(cfg file_lines_max 500)"; ext="$(cfg source_ext_regex '\.[a-z]+$')"
-areas_re="^($(cfg areas | tr ' ' '|'))/"
-excepted() { grep -E '^\| *EX-[0-9]+' docs/engineering/exceptions.md 2>/dev/null | awk -F'|' '{gsub(/ /,"",$3); gsub(/ /,"",$4); print $3"|"$4}' | grep -qxF "file-size|$1"; }
 fails=0; warns=0; n=0
-for f in $(scope_files | grep -E "$areas_re" | grep -E "$ext"); do
+while IFS= read -r f; do
   [ -f "$f" ] || continue
-  n=$((n+1)); l="$(awk 'END{print NR}' "$f")"
+  n=$((n+1)); l="$(line_count "$f")"
   if [ "$l" -gt "$max" ]; then
-    if excepted "$f"; then say "WARN $f: $l lines (excepted)"; warns=$((warns+1))
+    if excepted file-size "$f"; then say "WARN $f: $l lines (excepted)"; warns=$((warns+1))
     else say "FAIL $f: $l lines (max $max) — split by responsibility"; fails=$((fails+1)); fi
   elif [ "$l" -gt "$warn" ]; then say "WARN $f: $l lines (warn at $warn)"; warns=$((warns+1)); fi
-done
+done < <(area_files | grep -E "$ext" || true)
 [ "$fails" -gt 0 ] && { say "$fails file(s) over the limit"; exit 1; }
 [ "$warns" -gt 0 ] && { say "$n file(s) checked, $warns warning(s)"; exit 2; }
 say "$n file(s) checked"
@@ -1871,51 +1784,60 @@ __FILE__
 
 write_file scripts/gates/checks/test-edits.sh <<'__FILE__'
 #!/usr/bin/env bash
-# Existing tests are behavior guardians: removed or changed lines in existing test files,
-# or deleted test files, require a decision ID (DEC-<n>) in the PR body or commit messages.
+# Existing tests are behavior guardians: removed or changed lines in existing test files, deleted test
+# files and renamed test files need a decision. Accepted only from the PR body's "## Tests changed"
+# section or a "Tests-changed: DEC-<n>" commit trailer, and every referenced decision must exist.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 [ "$IS_GIT" -eq 1 ] || { say "not a git repository — skipped"; exit 3; }
 [ "${GATE_SCOPE:-changed}" = "changed" ] || { say "only meaningful on changed scope — skipped"; exit 3; }
 tre="$(cfg test_regex)"; mb="$(merge_base)"
-edited="$(git diff --numstat --diff-filter=M "$mb" 2>/dev/null | awk '$2 > 0 { print $3 }' | grep -E "$tre" || true)"
-deleted="$(git diff --name-only --diff-filter=D "$mb" 2>/dev/null | grep -E "$tre" || true)"
-touched="$(printf '%s\n%s\n' "$edited" "$deleted" | grep -v '^$' || true)"
+touched="$( { git diff --no-renames --numstat --diff-filter=M "$mb" 2>/dev/null | awk -F'\t' '$2 > 0 { print $3 }'
+              git diff --no-renames --name-only --diff-filter=D "$mb" 2>/dev/null; } | grep -E "$tre" | sort -u || true)"
 [ -n "$touched" ] || { say "no existing test assertions changed"; exit 0; }
-if { pr_body; commit_messages; } | grep -qE 'DEC-[0-9]+'; then
-  printf 'changed: %s\n' $touched
-  say "existing tests changed with a decision reference — reviewer must confirm"; exit 0
+
+refs="$( { pr_body | awk '/^## Tests changed/ { s=1; next } /^## / { s=0 } s'
+           commit_messages | grep -E '^Tests-changed:'; } | grep -oE 'DEC-[0-9]+' | sort -u || true)"
+if [ -z "$refs" ]; then
+  printf '%s\n' "$touched" | sed 's/^/FAIL changed, renamed or deleted existing test: /'
+  say "existing tests changed without a decision: list DEC-<n> under '## Tests changed' in the PR body, or add a 'Tests-changed: DEC-<n>' commit trailer"
+  exit 1
 fi
-printf 'FAIL changed or deleted existing test: %s\n' $touched
-say "existing tests changed without a DEC- reference in the PR body or commits"; exit 1
+missing=""
+for d in $refs; do list_files docs/decisions | grep -qE "(^|/)$d([^0-9]|$)" || missing="$missing $d"; done
+if [ -n "$missing" ]; then
+  say "FAIL referenced decision(s) not found in docs/decisions/:$missing"
+  say "existing tests changed with a decision that does not exist"; exit 1
+fi
+printf '%s\n' "$touched" | sed 's/^/changed: /'
+say "existing tests changed under $(echo $refs) — reviewer must confirm the decision covers them"
 __FILE__
 
 write_file scripts/gates/checks/skipped-tests.sh <<'__FILE__'
 #!/usr/bin/env bash
-# No skipped or disabled tests without a reason on the same line ("reason" or DEC-<n>).
+# No skipped or disabled tests without a reason on the same line:
+# "skip-reason:" or a decision/exception ID (DEC-<n>, EX-<n>), in a comment or the skip argument.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 tre="$(cfg test_regex)"; sre="$(cfg skip_regex)"
 [ -n "$sre" ] || { say "skip_regex not configured — skipped"; exit 3; }
-hits=""
+ok='skip-reason:|DEC-[0-9]+|EX-[0-9]+'
+tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
 if [ "${GATE_SCOPE:-changed}" = "all" ] || [ "$IS_GIT" -eq 0 ]; then
-  for f in $(list_files | grep -E "$tre"); do
-    [ -f "$f" ] && hits="$hits$(grep -IHnE "$sre" "$f" 2>/dev/null | grep -viE 'reason|DEC-[0-9]+')
-"
-  done
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    grep -nE "$sre" "$f" 2>/dev/null | grep -vE "$ok" | awk -v f="$f" '{ print f ":" $0 }' >> "$tmp"
+  done < <(list_files | grep -E "$tre" || true)
 else
   mb="$(merge_base)"
-  for f in $(printf '%s\n' "${CHANGED_FILES:-}" | grep -E "$tre"); do
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
-    if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
-      added="$(git diff -U0 "$mb" -- "$f" | grep -E '^\+[^+]' | sed 's/^+//')"
-    else added="$(cat "$f")"; fi
-    bad="$(printf '%s\n' "$added" | grep -E "$sre" | grep -viE 'reason|DEC-[0-9]+' || true)"
-    [ -n "$bad" ] && hits="$hits$f: $bad
-"
-  done
+    if git ls-files --error-unmatch -- "$f" >/dev/null 2>&1; then
+      git diff --no-renames -U0 "$mb" -- "$f" | grep -E '^\+[^+]' | sed 's/^+//'
+    else cat "$f"; fi | grep -E "$sre" | grep -vE "$ok" | while IFS= read -r l; do printf '%s: %s\n' "$f" "$l"; done >> "$tmp"
+  done < <(printf '%s\n' "${CHANGED_FILES:-}" | grep -E "$tre" || true)
 fi
-hits="$(printf '%s' "$hits" | grep -v '^$' || true)"
-[ -z "$hits" ] && { say "no unexplained skips"; exit 0; }
-printf 'FAIL %s\n' "$hits"; say "skipped tests need a reason on the same line"; exit 1
+[ -s "$tmp" ] || { say "no unexplained skips"; exit 0; }
+sed 's/^/FAIL /' "$tmp"
+say "skipped tests need 'skip-reason:' (or a DEC-/EX- ID) on the same line"; exit 1
 __FILE__
 
 write_file scripts/gates/checks/pr-lines.sh <<'__FILE__'
@@ -1923,14 +1845,14 @@ write_file scripts/gates/checks/pr-lines.sh <<'__FILE__'
 # PR body has a filled "Reuse:" line, and a filled "Dependency:" line when a manifest changed.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 body="$(pr_body)"
-[ -n "$body" ] || { say "no PR body (--pr-body FILE or PR_BODY_FILE) — skipped"; exit 2; }
+[ -n "$body" ] || { say "no PR body (--pr-body FILE or PR_BODY_FILE) — skipped"; exit 3; }
 fails=0
 printf '%s\n' "$body" | grep -qE '^Reuse:[[:space:]]*[^[:space:]<]' || { say "FAIL missing or unfilled 'Reuse:' line"; fails=$((fails+1)); }
 mre="$(cfg manifest_regex)"
-manifests="$(printf '%s\n' "${CHANGED_FILES:-}" | grep -E "$mre" || true)"
+manifests="$(printf '%s\n' "${CHANGED_FILES:-}" | grep -E "$mre" | tr '\n' ' ' || true)"
 if [ -n "$manifests" ]; then
   printf '%s\n' "$body" | grep -qE '^Dependency:[[:space:]]*[^[:space:]<]' \
-    || { say "FAIL manifest changed ($(echo $manifests)) but 'Dependency:' line is missing or unfilled"; fails=$((fails+1)); }
+    || { say "FAIL manifest changed ($manifests) but 'Dependency:' line is missing or unfilled"; fails=$((fails+1)); }
 fi
 [ "$fails" -gt 0 ] && exit 1
 say "PR lines present"
@@ -1941,17 +1863,20 @@ write_file scripts/gates/checks/traceability.sh <<'__FILE__'
 # Every criterion of a story spec in in_progress/implemented appears in at least one test file.
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 tre="$(cfg test_regex)"
-tests="$( { for a in $(cfg areas); do list_files "$a"; done; } | grep -E "$tre" || true)"
+tests="$(mktemp)"; trap 'rm -f "$tests"' EXIT
+while IFS= read -r a; do list_files "$a"; done < <(cfg areas | tr ' ' '\n') | grep -E "$tre" > "$tests" || true
 fails=0; n=0
-for spec in $(list_files docs/stories | grep -E '^docs/stories/ST-[0-9]+[^/]*\.md$'); do
-  st="$(fm_get "$spec" status)"
-  case "$st" in in_progress|implemented) ;; *) continue ;; esac
-  for ac in $(grep -oE '^#+[[:space:]]+ST-[0-9]+-AC[0-9]+' "$spec" | grep -oE 'ST-[0-9]+-AC[0-9]+' | sort -u); do
+while IFS= read -r spec; do
+  case "$(fm_get "$spec" status)" in in_progress|implemented) ;; *) continue ;; esac
+  while IFS= read -r ac; do
+    [ -n "$ac" ] || continue
     n=$((n+1)); found=0
-    for t in $tests; do [ -f "$t" ] && grep -qF "$ac" "$t" && { found=1; break; }; done
+    while IFS= read -r t; do
+      [ -f "$t" ] && grep -qF -- "$ac" "$t" && { found=1; break; }
+    done < "$tests"
     [ "$found" -eq 1 ] || { say "FAIL $spec: $ac has no test"; fails=$((fails+1)); }
-  done
-done
+  done < <(grep -oE '^#+[[:space:]]+ST-[0-9]+-AC[0-9]+' "$spec" | grep -oE 'ST-[0-9]+-AC[0-9]+' | sort -u)
+done < <(list_files docs/stories | grep -E '^docs/stories/ST-[0-9]+[^/]*\.md$' || true)
 [ "$fails" -gt 0 ] && { say "$fails criterion/criteria without tests"; exit 1; }
 [ "$n" -eq 0 ] && { say "no active story specs"; exit 0; }
 say "$n criteria traced to tests"
@@ -1972,28 +1897,45 @@ else for m in $mods; do [ -e "$m" ] || { say "FAIL observability module $m does 
 # 2. Vendor SDK imports only inside the modules
 if [ -z "$vre" ]; then notcfg observability_vendor_regex
 else
-  ext="$(cfg source_ext_regex '\.[a-z]+$')"; areas_re="^($(cfg areas | tr ' ' '|'))/"
-  for f in $(scope_files | grep -E "$areas_re" | grep -E "$ext"); do
+  ext="$(cfg source_ext_regex '\.[a-z]+$')"
+  while IFS= read -r f; do
     [ -f "$f" ] || continue
     inside=0; for m in $mods; do case "$f" in "$m"/*|"$m") inside=1 ;; esac; done
     [ "$inside" -eq 1 ] && continue
     hits="$(grep -nE "$vre" "$f" 2>/dev/null || true)"
-    [ -n "$hits" ] && { printf '%s\n' "$hits" | sed "s|^|FAIL $f:|; s|\$| (vendor SDK outside the observability module)|"; fails=$((fails+1)); }
-  done
+    if [ -n "$hits" ]; then
+      printf '%s\n' "$hits" | awk -v f="$f" '{ print "FAIL " f ":" $0 " (vendor SDK outside the observability module)" }'
+      fails=$((fails+1))
+    fi
+  done < <(area_files | grep -E "$ext" || true)
 fi
 
 # 3. Story specs (approved and later) have a filled Observability section
-for spec in $(living_docs | grep -E '^docs/stories/(backlog/)?ST-[0-9]+[^/]*\.md$'); do
+while IFS= read -r spec; do
   case "$(fm_get "$spec" status)" in approved|in_progress|pending|implemented) ;; *) continue ;; esac
-  sec="$(awk '/^### Observability/{s=1;next} /^##/{if(s)exit} s' "$spec")"
-  if ! grep -qE '^### Observability' "$spec"; then say "FAIL $spec: missing '### Observability' section"; fails=$((fails+1))
-  elif [ -z "$(printf '%s' "$sec" | tr -d '[:space:]')" ]; then say "FAIL $spec: Observability section is empty"; fails=$((fails+1))
-  elif printf '%s\n' "$sec" | grep -q '<'; then say "FAIL $spec: Observability section has unfilled placeholders"; fails=$((fails+1)); fi
-done
+  if ! grep -qE '^### Observability' "$spec"; then say "FAIL $spec: missing '### Observability' section"; fails=$((fails+1)); continue; fi
+  sec="$(awk '/^### Observability/ { s=1; next } /^# |^## |^### / { if (s) exit } s' "$spec")"
+  if [ -z "$(printf '%s' "$sec" | tr -d '[:space:]')" ]; then say "FAIL $spec: Observability section is empty"; fails=$((fails+1))
+  elif printf '%s\n' "$sec" | grep -qE '<[A-Za-z][^>]*>'; then say "FAIL $spec: Observability section has unfilled placeholders"; fails=$((fails+1)); fi
+done < <(living_docs | grep -E '^docs/stories/(backlog/)?ST-[0-9]+[^/]*\.md$' || true)
 
 [ "$fails" -gt 0 ] && { say "$fails observability problem(s)"; exit 1; }
 [ "$warns" -gt 0 ] && { say "observability not configured yet ($warns setting(s))"; exit 2; }
 say "observability checks pass"
+__FILE__
+
+write_file scripts/gates/checks/pending-items.sh <<'__FILE__'
+#!/usr/bin/env bash
+# Pending items block merge: the PR body's "## Pending items" section must say "none".
+. "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
+body="$(pr_body)"
+[ -n "$body" ] || { say "no PR body (--pr-body FILE or PR_BODY_FILE) — skipped"; exit 3; }
+printf '%s\n' "$body" | grep -qE '^## Pending items' || { say "FAIL PR body has no '## Pending items' section"; exit 1; }
+items="$(printf '%s\n' "$body" | awk '/^## Pending items/ { s=1; next } /^## / { s=0 } s' \
+  | sed -e 's/<!--.*-->//g' | grep -vE '^[[:space:]]*$' | grep -viE '^[[:space:]]*[-*]?[[:space:]]*none[[:space:]]*\.?[[:space:]]*$' || true)"
+[ -z "$items" ] && { say "no pending items"; exit 0; }
+printf '%s\n' "$items" | sed 's/^/FAIL pending: /'
+say "$(printf '%s\n' "$items" | grep -c .) pending item(s) — resolve them or get a human decision before merge"; exit 1
 __FILE__
 
 write_file scripts/gates/checks/regression-test.sh <<'__FILE__'
@@ -2001,10 +1943,13 @@ write_file scripts/gates/checks/regression-test.sh <<'__FILE__'
 # /bug-fix must add a test (new test file or added lines in a test file).
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
 [ "$IS_GIT" -eq 1 ] || { say "not a git repository — skipped"; exit 3; }
+[ "${GATE_SCOPE:-changed}" = "changed" ] || { say "only meaningful on changed scope — skipped"; exit 3; }
 tre="$(cfg test_regex)"; mb="$(merge_base)"
-added_files="$( { git diff --name-only --diff-filter=A "$mb"; git ls-files --others --exclude-standard; } 2>/dev/null | grep -E "$tre" || true)"
-added_lines="$(git diff --numstat --diff-filter=M "$mb" 2>/dev/null | awk '$1 > 0 { print $3 }' | grep -E "$tre" || true)"
-if [ -n "$added_files$added_lines" ]; then say "regression test present: $(echo $added_files $added_lines)"; exit 0; fi
+added="$( { git diff --no-renames --name-only --diff-filter=A "$mb" 2>/dev/null
+            git ls-files --others --exclude-standard
+            git diff --no-renames --numstat --diff-filter=M "$mb" 2>/dev/null | awk -F'\t' '$1 > 0 { print $3 }'; } \
+          | grep -E "$tre" | sort -u || true)"
+if [ -n "$added" ]; then printf '%s\n' "$added" | sed 's/^/test: /'; say "regression test present"; exit 0; fi
 say "FAIL bug fix without a new or extended test"; exit 1
 __FILE__
 
@@ -2015,8 +1960,9 @@ __FILE__
 write_exec scripts/agents/sync <<'__FILE__'
 #!/usr/bin/env bash
 # Generates tool-specific agent files from AGENTS.md and .agents/.
-#   scripts/agents/sync           write generated files
-#   scripts/agents/sync --check   fail if generated files are stale or hand-edited
+#   scripts/agents/sync           write generated files (never overwrites hand-written files)
+#   scripts/agents/sync --force   also overwrite hand-written files at generated paths
+#   scripts/agents/sync --check   fail if generated files are stale, orphaned or blocked by hand-written files
 # Adapters are listed in .agents/config.md (adapters: claude codex cursor copilot [antigravity]).
 # Model settings: a file's model_<tool> → <tool>_<tier> in config; effort: file → effort_<tier>.
 set -euo pipefail
@@ -2025,50 +1971,58 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/../gates/lib.sh"
 cd "$ROOT"
 
-CHECK=0; [ "${1:-}" = "--check" ] && CHECK=1
-OUT="$ROOT"; [ "$CHECK" -eq 1 ] && OUT="$(mktemp -d)"
-GEN_MD="<!-- GENERATED by scripts/agents/sync from AGENTS.md and .agents/ — do not edit. -->"
-GEN_HASH="# GENERATED by scripts/agents/sync from .agents/ — do not edit."
+MODE="write"
+case "${1:-}" in --check) MODE="check" ;; --force) MODE="force" ;; "") ;; *) echo "Unknown option: $1" >&2; exit 2 ;; esac
+OUT="$(mktemp -d)"; trap 'rm -rf "$OUT"' EXIT
+MARK="GENERATED by scripts/agents/sync"
+GEN_MD="<!-- $MARK from AGENTS.md and .agents/ — do not edit. -->"
+GEN_HASH="# $MARK from .agents/ — do not edit."
 GENERATED=""
 ORCH=".agents/orchestrator.md"
 TQ="'''"
+ADAPTER_PATHS="CLAUDE.md .claude/commands .claude/agents .codex/agents .agents/agents .cursor/rules .github/copilot-instructions.md"
 
 body()  { awk 'NR==1 && $0=="---" { s=1; next } s==1 && $0=="---" { s=2; next } s!=1 { print }' "$1"; }
-# track PATH — register a generated file (runs in the parent shell) and create its folder
+# track PATH — register a generated file and create its folder in the staging dir
 track() { mkdir -p "$(dirname "$OUT/$1")"; GENERATED="$GENERATED $1"; }
-# model_for TOOL FILE — file's model_<tool>, else <tool>_<tier> from config
 model_for() {
   local m t
   m="$(fm_get "$2" "model_$1")"; [ -n "$m" ] && { printf '%s' "$m"; return; }
-  t="$(fm_get "$2" tier)"; [ -n "$t" ] && cfg "$1_$t"
+  t="$(fm_get "$2" tier)"; [ -n "$t" ] && cfg "$1_$t"; return 0
 }
-# effort_for FILE — file's effort, else effort_<tier> from config
 effort_for() {
   local e t
   e="$(fm_get "$1" effort)"; [ -n "$e" ] && { printf '%s' "$e"; return; }
-  t="$(fm_get "$1" tier)"; [ -n "$t" ] && cfg "effort_$t"
+  t="$(fm_get "$1" tier)"; [ -n "$t" ] && cfg "effort_$t"; return 0
 }
 toml_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-agent_files() { for f in .agents/roles/*.md .agents/subtasks/*.md; do [ -f "$f" ] && echo "$f"; done; }
+yaml_str() { printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"; }
+agent_files() { for f in .agents/roles/*.md .agents/subtasks/*.md; do [ -f "$f" ] && echo "$f"; done; return 0; }
+workflow_files() { for f in .agents/workflows/*.md; do [ -f "$f" ] && echo "$f"; done; return 0; }
 
 for adapter in $(cfg adapters "claude codex cursor copilot"); do
   case "$adapter" in
     claude)
       track CLAUDE.md
       { echo "$GEN_MD"; echo; cat AGENTS.md; } > "$OUT/CLAUDE.md"
-      om="$(model_for claude "$ORCH")"
-      for wf in .agents/workflows/*.md; do
+      om="$(model_for claude "$ORCH")"; oe="$(effort_for "$ORCH")"
+      for wf in $(workflow_files); do
         name="$(fm_get "$wf" name)"; dest=".claude/commands/$name.md"; track "$dest"
-        { echo "---"; echo "description: $(fm_get "$wf" description)"
+        { echo "---"; echo "description: $(yaml_str "$(fm_get "$wf" description)")"
           if [ -n "$om" ]; then echo "model: $om"; fi
+          if [ -n "$oe" ]; then echo "effort: $oe"; fi
           echo "---"; echo "$GEN_MD"; echo
-          echo "You are the orchestrator: follow \`$ORCH\`. Run the workflow in \`$wf\` exactly."
+          if [ "$(fm_get "$wf" orchestrated)" = "false" ]; then
+            echo "Run \`$wf\` in this session. It is a one-time setup, not an orchestrated workflow."
+          else
+            echo "You are the orchestrator: follow \`$ORCH\`. Run the workflow in \`$wf\` exactly."
+          fi
           echo; echo "Request: \$ARGUMENTS"; } > "$OUT/$dest"
       done
       for f in $(agent_files); do
         name="$(fm_get "$f" name)"; model="$(model_for claude "$f")"; effort="$(effort_for "$f")"
         turns="$(fm_get "$f" max_turns)"; dest=".claude/agents/$name.md"; track "$dest"
-        { echo "---"; echo "name: $name"; echo "description: $(fm_get "$f" description)"
+        { echo "---"; echo "name: $name"; echo "description: $(yaml_str "$(fm_get "$f" description)")"
           if [ -n "$model" ]; then echo "model: $model"; fi
           if [ -n "$effort" ]; then echo "effort: $effort"; fi
           if [ -n "$turns" ]; then echo "maxTurns: $turns"; fi
@@ -2091,18 +2045,18 @@ for adapter in $(cfg adapters "claude codex cursor copilot"); do
       for f in "$ORCH" $(agent_files); do
         name="$(fm_get "$f" name)"; model="$(model_for antigravity "$f")"; dest=".agents/agents/$name.md"; track "$dest"
         if [ "$f" = "$ORCH" ]; then main=true; sub=false; else main=false; sub=true; fi
-        { echo "---"; echo "name: $name"; echo "description: $(fm_get "$f" description)"
+        { echo "---"; echo "name: $name"; echo "description: $(yaml_str "$(fm_get "$f" description)")"
           if [ -n "$model" ]; then echo "model: $model"; fi
           echo "mainAgent: $main"; echo "subagent: $sub"; echo "---"; echo "$GEN_MD"; body "$f"; } > "$OUT/$dest"
       done
       ;;
     cursor)
       track .cursor/rules/agents.mdc
-      { echo "---"; echo "description: Project agent rules"; echo "alwaysApply: true"; echo "---"
+      { echo "---"; echo "description: \"Project agent rules\""; echo "alwaysApply: true"; echo "---"
         echo "$GEN_MD"; echo; cat AGENTS.md; } > "$OUT/.cursor/rules/agents.mdc"
-      for wf in .agents/workflows/*.md; do
+      for wf in $(workflow_files); do
         name="$(fm_get "$wf" name)"; dest=".cursor/rules/workflow-$name.mdc"; track "$dest"
-        { echo "---"; echo "description: Workflow /$name — $(fm_get "$wf" description) Apply when the user asks for /$name."
+        { echo "---"; echo "description: $(yaml_str "Workflow /$name — $(fm_get "$wf" description) Apply when the user asks for /$name.")"
           echo "alwaysApply: false"; echo "---"; echo "$GEN_MD"; body "$wf"; } > "$OUT/$dest"
       done
       ;;
@@ -2114,17 +2068,42 @@ for adapter in $(cfg adapters "claude codex cursor copilot"); do
   esac
 done
 
-if [ "$CHECK" -eq 1 ]; then
-  stale=""
-  for f in $GENERATED; do cmp -s "$OUT/$f" "$ROOT/$f" || stale="$stale $f"; done
-  rm -rf "$OUT"
-  if [ -n "$stale" ]; then
-    echo "stale or hand-edited:"; for f in $stale; do echo "  $f"; done
+is_generated() { grep -qF "$MARK" "$1" 2>/dev/null; }
+in_list() { case " $GENERATED " in *" $1 "*) return 0 ;; esac; return 1; }
+
+stale=""; blocked=""; orphans=""; written=""
+for f in $GENERATED; do
+  if [ -e "$f" ] && ! is_generated "$f" && [ "$MODE" != "force" ]; then blocked="$blocked $f"; continue; fi
+  cmp -s "$OUT/$f" "$f" && continue
+  if [ "$MODE" = "check" ]; then stale="$stale $f"
+  else mkdir -p "$(dirname "$f")"; cp "$OUT/$f" "$f"; written="$written $f"; fi
+done
+# Orphans: generated files no longer produced (a removed role, workflow or adapter)
+for p in $ADAPTER_PATHS; do
+  [ -e "$p" ] || continue
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    in_list "$f" && continue
+    is_generated "$f" || continue
+    if [ "$MODE" = "check" ]; then orphans="$orphans $f"; else rm -f "$f"; orphans="$orphans $f"; fi
+  done < <(find "$p" -type f 2>/dev/null)
+done
+
+if [ -n "$blocked" ]; then
+  echo "hand-written files at generated paths (not overwritten):"; for f in $blocked; do echo "  $f"; done
+  echo "  merge their content into AGENTS.md or .agents/, delete them, then run scripts/agents/sync (or use --force)"
+fi
+if [ "$MODE" = "check" ]; then
+  if [ -n "$stale$orphans$blocked" ]; then
+    [ -n "$stale" ] && { echo "stale or hand-edited:"; for f in $stale; do echo "  $f"; done; }
+    [ -n "$orphans" ] && { echo "orphaned (no longer generated):"; for f in $orphans; do echo "  $f"; done; }
     echo "run scripts/agents/sync"; exit 1
   fi
   echo "adapters up to date ($(echo $GENERATED | wc -w | tr -d ' ') files)"
 else
-  echo "generated:$GENERATED"
+  echo "generated: $(echo $GENERATED | wc -w | tr -d ' ') files, updated:${written:- none}"
+  [ -n "$orphans" ] && echo "removed orphaned:$orphans"
+  exit 0
 fi
 __FILE__
 
@@ -2137,7 +2116,7 @@ write_file .github/pull_request_template.md <<'__FILE__'
 <!-- ≤5 lines a nontechnical reader can follow -->
 
 ## Pending items
-<!-- Anything needing a human decision. Any item here blocks automatic merge. -->
+<!-- Anything needing a human decision. The pending-items gate fails unless this section says "none". -->
 - none
 
 ## Context
@@ -2152,12 +2131,16 @@ Workflow choice: <!-- "explicit" or "auto — <one-line reason>" -->
 - none
 
 ## Tests changed
-<!-- Existing assertions changed or removed, each with a decision ID. "none" if only additions. -->
+<!-- Existing tests changed, renamed or removed, each with its decision ID (DEC-<n>). The test-edits gate
+     reads decision IDs only from this section (or a "Tests-changed: DEC-<n>" commit trailer). "none" if only additions. -->
 - none
 
 ## Less code
 Reuse: <!-- where you searched; what you reused, or why nothing fit -->
 Dependency: <!-- "name — reason", or "none" -->
+
+## Observability
+<!-- Logs, metrics, spans and alerts added, or "none — reason". -->
 
 ## Agent flow
 <!-- Rounds used, send-backs (who → whom, why), Refactorer decision. Full log: .agents/runs/ -->
@@ -2221,7 +2204,7 @@ fi
 
 write_framework_docs
 
-# Read guards: keep agents out of the full framework document (they read SUMMARY.md)
+# Read guards: keep agents out of the full framework document (design rationale for humans)
 write_file .claude/settings.json <<'__FILE__'
 {
   "permissions": {
@@ -2235,16 +2218,11 @@ if ! grep -qF 'docs/framework/FRAMEWORK.md' .claude/settings.json; then
   echo "  note    .claude/settings.json exists: add \"Read(./docs/framework/FRAMEWORK.md)\" to permissions.ask"
 fi
 if [ ! -f .cursorignore ] || ! grep -qxF 'docs/framework/FRAMEWORK.md' .cursorignore; then
-  printf '# Agents read docs/framework/SUMMARY.md; remove this line to let Cursor read the full design\ndocs/framework/FRAMEWORK.md\n' >> .cursorignore
-  echo "  update  .cursorignore (docs/framework/FRAMEWORK.md)"
+  append_line .cursorignore '# Keeps the framework design out of agent context; remove the next line to let Cursor read it'
+  append_line .cursorignore 'docs/framework/FRAMEWORK.md'
 fi
 
-for ig in .gates/ .agents/runs/; do
-  if [ ! -f .gitignore ] || ! grep -qxF "$ig" .gitignore; then
-    printf '%s\n' "$ig" >> .gitignore
-    echo "  update  .gitignore ($ig)"
-  fi
-done
+for ig in .gates/ .agents/runs/; do append_line .gitignore "$ig"; done
 
 for f in scripts/gates/checks/*.sh; do chmod +x "$f"; done
 
