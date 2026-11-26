@@ -2,11 +2,12 @@
 
 A portable repository template that lets AI agents do most of the implementation work **without line-by-line human review**, while stopping them from inventing business rules or architectural decisions.
 
-Humans approve *what* gets built. Agents build it through four explicit workflows. Deterministic scripts decide whether the result can merge. An AI reviewer and a short human review close the loop.
+Humans approve *what* gets built. An orchestrator runs explicit workflows in which five roles work as **separate agents**. Deterministic scripts decide whether the result can merge. An AI reviewer and a short human review close the loop.
 
 > **The best code is code that did not need to be written.**
 
-- Works with any agent or IDE that reads Markdown: one `AGENTS.md` source, with generated files for Claude Code, Cursor and GitHub Copilot.
+- Works with any agent or IDE that reads Markdown: one `AGENTS.md` source, with generated files for Claude Code, Codex, Cursor, GitHub Copilot and (opt-in) Antigravity.
+- Native sub-agents where the tool has them (Claude Code, Codex, Antigravity). No LangChain or extra runtime.
 - Everything lives in Git: Markdown, config and shell scripts. No service to run.
 - Starts a project from zero (even before you've picked a language) or plugs into an existing codebase.
 
@@ -18,14 +19,19 @@ Humans approve *what* gets built. Agents build it through four explicit workflow
 flowchart TB
   F[Foundations<br/>principles · clean code rules · agent config] --> D
   D[Living docs<br/>architecture · domain rules · decisions · story specs] --> W
-  W[Workflows<br/>/plan · /implement · /implement-lite · /bug-fix] --> R
-  R[Roles<br/>Planner · Tester · Builder · Reviewer] --> G
+  W[Workflows<br/>/plan · /implement · /bug-fix<br/>run by an orchestrator] --> R
+  R[Roles as separate agents<br/>Planner · Tester · Builder · Refactorer · Reviewer] --> G
   G[Gates<br/>deterministic scripts, one entry point] --> H
   H[Human review<br/>rules, decisions, risks, pending items]
 ```
 
 1. **`/plan`** turns an idea into a short, approved **story spec**: problem, scope, acceptance criteria with IDs, rules and observability. Nothing is coded.
-2. **`/implement`** builds it. A **Tester** writes tests first, a **Builder** writes the simplest code that passes, and the **gates** run until no blocking finding remains. A fresh-context **Reviewer** then writes a PR summary.
+2. **`/implement`** builds it. The session that receives the command becomes the **orchestrator**: it never writes code, and spawns each role as a separate agent.
+   - A **Tester** writes tests first.
+   - A **Builder** writes the simplest code that passes, and reports what it did and why.
+   - A **Refactorer** improves the structure with fresh eyes. If the code only passes because the tests are weak, it sends the flow back to the Tester.
+   - The **gates** run until no blocking finding remains, each finding routed to the right role.
+   - A fresh-context **Reviewer** writes the PR summary.
 3. **The human** reads only the summary: business rules touched, decisions made, pending items, risks.
 4. **Agents never invent rules.** When the evidence is missing, the gap becomes a *pending item* that blocks merge.
 
@@ -85,18 +91,30 @@ Re-running the script is safe: it skips every file that already exists.
 |---|---|
 | Think, research, decide, document | `/plan <idea>` |
 | Build an approved story | `/implement ST-012` (or `/implement` to pick from the backlog) |
-| Make a small, low-risk change | `/implement-lite <change>` |
 | Fix a defect | `/bug-fix <symptom>` |
-| Not sure | Describe the change; the agent picks lite or full and tells you why |
+| Not sure | Describe the request; the agent picks the workflow and tells you why |
 
 ```bash
 scripts/gates/run                              # all gates for the default workflow
-scripts/gates/run --workflow implement-lite    # gate set for one workflow
+scripts/gates/run --workflow bug-fix           # gate set for one workflow
 scripts/gates/run --scope all                  # whole repo instead of changed files
 scripts/agents/sync                            # regenerate CLAUDE.md, .cursor/rules, …
 ```
 
-`/implement-lite` is for changes like "add a button": one module, no new business rule, no schema or API change, no new dependency, nothing sensitive. A gate re-checks those criteria against the actual diff.
+### How the agents work together
+
+| Agent | Does | Changes |
+|---|---|---|
+| Orchestrator | Runs the workflow, spawns roles, routes handoffs and send-backs | Story spec status only |
+| Planner | Interviews, specs, decisions, diagrams; root cause for bugs | Docs |
+| Tester | Tests before code; kills surviving mutants | Tests |
+| Builder | Simplest code that passes; no refactoring | Production code |
+| Refactorer | Refactor, send back to Tester, or no changes | Code structure only |
+| Reviewer | Fresh-context review and PR summary | PR summary |
+
+Every role ends with the same **handoff report** (status, what, why, files, commands, deliberate shortcuts, open questions, next step). One round limit covers send-backs and gate retries, so loops always end. Tools without sub-agents run the roles one after another in fresh chats.
+
+**`/bug-fix`:** Planner (root cause) → Tester (failing regression test) → Builder (minimal fix) → all gates → Reviewer. The Refactorer joins only if a structural gate fails, and only on the code the fix touched.
 
 ---
 
@@ -120,8 +138,9 @@ scripts/
   agents/sync                # generates tool-specific agent files
 .agents/
   config.md                  # models, thresholds, budgets, paths (frontmatter)
-  workflows/                 # plan, implement, implement-lite, bug-fix, bootstrap
-  roles/                     # planner, tester, builder, reviewer
+  orchestrator.md            # how workflows run; orchestrator model settings
+  workflows/                 # plan, implement, bug-fix, bootstrap
+  roles/                     # planner, tester, builder, refactorer, reviewer
   skills/                    # six shared procedures
   subtasks/                  # doc-drift check (small model)
 .github/pull_request_template.md
@@ -148,7 +167,7 @@ scripts/
 | Behavior | acceptance tests named with criterion IDs, traceability |
 | Quality | coverage, mutation testing, CRAP, duplication, module dependency rules |
 | Security | static analysis, secret detection, dependency audit |
-| Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, lite escalation, observability, adapter sync |
+| Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, observability, adapter sync |
 
 The framework checks ship as portable shell scripts. Stack-specific commands (your linter, test runner, mutation tool…) go in `scripts/gates/stack.conf` during bootstrap. Until they're filled in, those gates warn instead of passing silently.
 
@@ -160,8 +179,10 @@ CI just calls `scripts/gates/run`, so switching CI providers means rewriting onl
 
 Everything adjustable lives in the frontmatter of `.agents/config.md`:
 
-- **Models:** `model_small` / `model_medium` / `model_large`. Any role or skill can pin its own `model:`.
-- **Thresholds:** file and function sizes, nesting, parameters, the Builder ⇄ gates loop limit.
+- **Models and settings per agent tool:** `claude_*`, `codex_*` and `antigravity_*` map each tier (small/medium/large) to a model; `effort_*` sets the default reasoning effort. The orchestrator, any role or subtask can override with `effort`, `max_turns`, `model_claude`, `model_codex` or `model_antigravity` in its frontmatter.
+- **Adapters:** which tools to generate files for (`adapters: claude codex cursor copilot`, add `antigravity` to opt in).
+- **`resume_roles`:** when the flow returns to a role, start a **fresh agent** with the handoff log (default: independent, small context, works in every tool) or **resume its previous agent** (remembers earlier work, but keeps its blind spots and a growing context). Full trade-offs: [FRAMEWORK.md](FRAMEWORK.md) §8.5.
+- **Thresholds:** file and function sizes, nesting, parameters, the round limit for send-backs and gate retries.
 - **Doc budgets:** lines per doc type, with a 10% tolerance.
 - **Paths and patterns:** areas, module roots, sensitive paths, schema files, dependency manifests, observability modules.
 
@@ -181,11 +202,13 @@ This rewrites `docs/framework/FRAMEWORK.md` and `SUMMARY.md` only. Nothing else 
 
 ## Status and known limitations
 
-Version **1.2.0**. The design is settled; the agent prompts are a first draft.
+Version **1.3.0**. The design is settled; the agent prompts are a first draft.
 
 - Role and workflow prompts haven't been tuned on real projects yet.
 - Stack-specific gates are empty until the bootstrap workflow fills them, and mutation/CRAP tooling quality varies by language.
 - Scripts avoid bash 4 and GNU-only features but have only been tested on Linux, not macOS.
+- Orchestration follows the workflow instructions rather than a programmed state machine; the round limit, spec state and gates catch deviations. The same roles can later be driven by a script or SDK if fully deterministic control flow is needed.
+- Per-tool settings differ: Claude Code takes model, effort and turn limits per agent; Codex takes model and effort per agent (the orchestrator uses the session's model); Antigravity takes model tiers only, and its adapter is opt-in and experimental.
 - Read guards for the full design are best-effort. Only Claude Code and Cursor have tool-level guards, and terminal commands can bypass them.
 - The observability gate checks structure (module exists, vendor imports confined, specs filled in). Full instrumentation relies on telemetry tests and the reviewer.
 

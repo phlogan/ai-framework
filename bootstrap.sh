@@ -19,7 +19,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FRAMEWORK_URL="https://github.com/<owner>/<framework-repo>"
 UPDATE_SUMMARY=0
@@ -108,7 +108,8 @@ write_file docs/framework/SUMMARY.md <<'__FILE__'
 
 ## TL;DR
 AI agents do most implementation work; humans approve what to build and review a short summary, not every line.
-Four workflows (`/plan`, `/implement`, `/implement-lite`, `/bug-fix`) and four roles (Planner, Tester, Builder, Reviewer).
+Workflows `/plan`, `/implement` and `/bug-fix` are run by an orchestrator that spawns five roles as separate agents
+(Planner, Tester, Builder, Refactorer, Reviewer).
 Deterministic scripts decide whether work can merge; AI is used for judgment, and code review is 100% AI.
 Agents never invent business rules: gaps become pending items that block merge.
 The best code is code that did not need to be written.
@@ -122,29 +123,30 @@ The best code is code that did not need to be written.
 6. CI is mandatory; humans review rules, decisions, risks and pending items.
 7. Less code wins: reuse search first (`Reuse:`), every new dependency justified (`Dependency:`).
 8. Deterministic over non-deterministic: if a script can check it, a script checks it.
-9. Same code standard in every workflow; lite only shortens the process.
-10. Always green: red gates are fixed or logged, never ignored.
-11. Everything that runs is observable (logs, metrics, traces) through a project-owned module.
-12. Token economy is a design constraint.
+9. Always green: red gates are fixed or logged, never ignored.
+10. Everything that runs is observable (logs, metrics, traces) through a project-owned module.
+11. Token economy is a design constraint.
 
 ## Workflows
 | Workflow | Roles, in order | Gates | Story spec |
 |---|---|---|---|
 | `/plan` | Planner (+ Reviewer optional) | Doc checks + observability | Writes it; approved specs go to `docs/stories/backlog/` |
-| `/implement` | Tester → Builder ⇄ gates → Reviewer | All, expensive ones selected by impact | Taken from `backlog/` |
-| `/implement-lite` | Builder (test first) → Reviewer (diff only) | Basics, security, diff rules, lite escalation | None; 1–3 criteria in the PR |
-| `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer | All, plus regression test | Optional |
+| `/implement` | Tester → Builder → Refactorer ⇄ gates → Reviewer | All, expensive ones selected by impact | Taken from `backlog/` |
+| `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer; Refactorer only if a structural gate fails | All, plus regression test | Optional |
 
-**No command given:** defect → `/bug-fix`; think or document → `/plan`; otherwise `/implement-lite` only if one module, no new business rule, no schema/API contract change, no new dependency and no sensitive path — else `/implement`. The `lite-escalation` gate re-checks this against the diff.
+**No command given:** defect → `/bug-fix`; think or document → `/plan`; build something → `/implement`. The agent states its choice.
 
-**Loop stop:** the Builder ⇄ gates loop ends when no P0/P1 finding remains, or after `loop_max_rounds`; leftovers become pending items.
+**Orchestrator:** the session running the command (`.agents/orchestrator.md`). It spawns each role as a separate agent with only its inputs, collects handoff reports (status, did, why, files, commands, shortcuts, open, next), routes send-backs and never writes code itself. Sub-agents cannot talk to the human: they return `blocked` and the orchestrator asks. In `/plan` the Planner runs in the main session.
+
+**Send-backs and rounds:** the Refactorer sends the flow back to the Tester when code passes only because tests are weak; gate findings go to Tester (mutants), Builder (behavior, lint, security) or Refactorer (CRAP, duplication, size). One `loop_max_rounds` counter covers all of it; leftovers become pending items.
 
 ## Roles
 | Role | Does | May change |
 |---|---|---|
 | Planner | Interviews, story specs, decisions, diagrams; decide mode for gaps; root cause for bugs | Docs only |
 | Tester | Tests from criteria before code; kills surviving mutants; asserts telemetry with the fake adapter | Tests, fixtures, fakes |
-| Builder | Simplest code that passes; refactors only when a threshold fails | Production code |
+| Builder | Simplest code that passes; hands off what, why and deliberate shortcuts; does not refactor | Production code |
+| Refactorer | Fresh-eyes structure pass: refactor, send back to Tester (weak tests), or no changes | Production code structure only |
 | Reviewer | Fresh-context review; PR summary; delegates doc drift to a small model | PR summary only |
 
 ## Living docs
@@ -181,14 +183,16 @@ Full rule list: `docs/engineering/code-rules.md`.
 | Workflow | Gates |
 |---|---|
 | `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync |
-| `/implement-lite` | basics, security, file-size, test-edits, skipped-tests, pr-lines, lite-escalation, observability, docs, agents-sync |
 | `/implement` | basics, acceptance, traceability, coverage, mutation, CRAP, duplication, architecture, security, perf, diff rules, observability, docs |
 | `/bug-fix` | everything in `/implement` plus regression-test |
 
 Run: `scripts/gates/run --workflow <name>`. Stack commands: `scripts/gates/stack.conf`. Unconfigured gates warn until `gates_strict: true`.
 
 ## Human review
-TL;DR · pending items · workflow and story spec · rules and decisions · discrepancies · tests changed · Reuse/Dependency · observability added · risks · gate report · AI review.
+TL;DR · pending items · workflow and story spec · rules and decisions · discrepancies · tests changed · Reuse/Dependency · agent flow (rounds, send-backs) · observability added · risks · gate report · AI review.
+
+## Models and settings
+Per agent tool and tier in `.agents/config.md` (`claude_*`, `codex_*`, `antigravity_*`, `effort_*`); per agent in frontmatter (`tier`, `effort`, `max_turns`, `model_claude`, `model_codex`, `model_antigravity`). The orchestrator's settings live in `.agents/orchestrator.md`.
 
 ## Decision log
 | ID | Decision | Why |
@@ -200,49 +204,56 @@ TL;DR · pending items · workflow and story spec · rules and decisions · disc
 | D-05 | Agent decisions from evidence; unsupported new rules become merge-blocking pending items | Prevent invented business rules |
 | D-06 | CI mandatory; human reviews rules, decisions, risks, pending items | Human attention where it matters |
 | D-07 | "Best code is code not written" with concrete mechanisms (reuse line, dependency line, reviewer) | Keep principle enforceable, not a slogan |
-| D-08 | Four distinct workflows: `/plan`, `/implement`, `/implement-lite`, `/bug-fix` | Different jobs need different depth; planning separated from building |
-| D-09 | Explicit command; automatic choice when unspecified, verified by the lite-escalation gate | Cheap guess, deterministic safety net |
-| D-10 | Lite = small changes not needing impact review (e.g. a new button); minimal tokens | Token economy for low-risk work |
-| D-11 | Four roles (Planner, Tester, Builder, Reviewer) replacing seven | Fewer contexts; gates replaced judgment roles |
-| D-12 | Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
-| D-13 | "Chunk" renamed **story spec** | Clearer; avoids confusion with RAG chunking |
-| D-14 | Story specs are temporary; lasting rules promoted to domain docs; specs archived | Prevent doc pile-up |
-| D-15 | Per-story workflow state lives in the spec, not a global state file | Avoid merge conflicts across branches |
-| D-16 | `ADDED` / `MODIFIED` / `REMOVED` tags on behavior in specs | Distinguish desired vs current behavior |
-| D-17 | Every living doc has TL;DR (human) + Detail (agent, authoritative) | Serve both audiences concisely |
-| D-18 | Size budgets for docs, enforced by script | "Concise" needs a number to be enforceable |
-| D-19 | `ARCHITECTURE.md` based on architecture.md, trimmed | Agent-oriented, proven sections |
-| D-20 | No Cucumber / executable feature files; Given/When/Then in specs, plain acceptance tests with criterion IDs | Avoid glue layer, step sprawl and hollow steps; see §18 |
-| D-21 | Mermaid for all diagrams; syntax validated | Text ↔ diagram, diffable, renderable, checkable |
-| D-22 | Deterministic tools preferred; AI only for code review (plus advisory doc drift) | Repeatable, cheap, cannot be argued with |
-| D-23 | Gates behind one entry point; CI thin wrapper; GitHub Actions initially | CI-agnostic |
-| D-24 | Bug fixes run all gates (incremental mutation, perf only with comparable env) | Tokens are not the cost; wall-clock and env stability are |
-| D-25 | Traceability only when a story spec exists | Lite stays cheap |
-| D-26 | Doc drift: script + small-model isolated subtask, advisory | Keep large-model context clean |
-| D-27 | Model selection via frontmatter; tiers mapped in `.agents/config.md` | Exact control, one-line upgrades |
-| D-28 | `AGENTS.md` single source; adapters generated; sync check gate | Portability without drift |
-| D-29 | Clean code rules adopted from Akita/BigPowers, tiered P0–P3, each with an enforcer | Mechanical → gate; judgment → reviewer |
-| D-30 | Loop stops at no P0/P1 or N rounds; leftovers become pending items | Objective stop; no endless style loops |
-| D-31 | Reviewer reports P0–P2 + ≤ 3 P3; never what tools check | Short, non-pedantic review |
-| D-32 | Small functions inside, deep modules at boundaries | Reconcile Akita and Ousterhout |
-| D-33 | Inject/wrap only at I/O or volatile boundaries | Reconcile DI advice with "less code" |
-| D-34 | DRY applies to knowledge; rule of three for similar code | Avoid premature abstraction |
-| D-35 | Comments carry WHY and provenance links (`DEC-`, `ST-`, rule IDs) | Bridge code and docs; greppable drift detection |
-| D-36 | Errors include value, expected shape, fix hint — never secrets/PII | Agent debugging without leaking data |
-| D-37 | Always green; discovered defects fixed or logged; dismissive phrases banned | Red gates are never ignored |
-| D-38 | Test-to-pass edits forbidden; additions allowed; removed/changed lines need `DEC-` | Tests guard behavior |
-| D-39 | Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
-| D-40 | Front-end and back-end separate areas sharing domain, architecture, workflows and gates | Clear ownership, one foundation |
-| D-41 | `docs/stories/backlog/` holds approved, not-started specs; a script checks folder ↔ status | "What is ready to build" is visible at a glance |
-| D-42 | Doc budgets get 10% tolerance (warn), fail beyond; TL;DR has none | Avoid failing on a few lines while keeping docs short |
-| D-43 | `AGENTS.md` budget raised from 100 to 200 lines | Room for observability rules; still small enough to re-read every turn |
-| D-44 | *(Superseded by D-50)* Full framework doc lives in a public repo; projects get only a summary | Essentials in every project without copying the full design |
-| D-45 | Observability (logs, metrics, traces) mandatory for every entry point and outbound call, via a project-owned module; vendor SDKs only inside it | Operable, debuggable code; no vendor lock-in; telemetry testable with a fake |
-| D-46 | OpenTelemetry as the recommended default adapter; backend chosen at bootstrap | Vendor-neutral standard |
-| D-47 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
-| D-48 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
-| D-49 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
-| D-50 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; agents read `SUMMARY.md` and open the full doc only on request, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens |
+| D-08 | Distinct workflows: `/plan`, `/implement`, `/bug-fix` (plus one-time bootstrap) | Different jobs need different depth; planning separated from building |
+| D-09 | Explicit command; when none is given, the agent picks the workflow from the request and says so | Low friction; the human can override |
+| D-10 | *(Superseded by D-50)* Four roles (Planner, Tester, Builder, Reviewer) replacing seven | Fewer contexts; gates replaced judgment roles |
+| D-11 | Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
+| D-12 | "Chunk" renamed **story spec** | Clearer; avoids confusion with RAG chunking |
+| D-13 | Story specs are temporary; lasting rules promoted to domain docs; specs archived | Prevent doc pile-up |
+| D-14 | Per-story workflow state lives in the spec, not a global state file | Avoid merge conflicts across branches |
+| D-15 | `ADDED` / `MODIFIED` / `REMOVED` tags on behavior in specs | Distinguish desired vs current behavior |
+| D-16 | Every living doc has TL;DR (human) + Detail (agent, authoritative) | Serve both audiences concisely |
+| D-17 | Size budgets for docs, enforced by script | "Concise" needs a number to be enforceable |
+| D-18 | `ARCHITECTURE.md` based on architecture.md, trimmed | Agent-oriented, proven sections |
+| D-19 | No Cucumber / executable feature files; Given/When/Then in specs, plain acceptance tests with criterion IDs | Avoid glue layer, step sprawl and hollow steps; see §18 |
+| D-20 | Mermaid for all diagrams; syntax validated | Text ↔ diagram, diffable, renderable, checkable |
+| D-21 | Deterministic tools preferred; AI only for code review (plus advisory doc drift) | Repeatable, cheap, cannot be argued with |
+| D-22 | Gates behind one entry point; CI thin wrapper; GitHub Actions initially | CI-agnostic |
+| D-23 | Bug fixes run all gates (incremental mutation, perf only with comparable env) | Tokens are not the cost; wall-clock and env stability are |
+| D-24 | Traceability only when a story spec exists | Bug fixes without a spec are not blocked |
+| D-25 | Doc drift: script + small-model isolated subtask, advisory | Keep large-model context clean |
+| D-26 | Model selection via frontmatter; tiers mapped in `.agents/config.md` | Exact control, one-line upgrades |
+| D-27 | `AGENTS.md` single source; adapters generated; sync check gate | Portability without drift |
+| D-28 | Clean code rules adopted from Akita/BigPowers, tiered P0–P3, each with an enforcer | Mechanical → gate; judgment → reviewer |
+| D-29 | Loop stops at no P0/P1 or N rounds; leftovers become pending items | Objective stop; no endless style loops |
+| D-30 | Reviewer reports P0–P2 + ≤ 3 P3; never what tools check | Short, non-pedantic review |
+| D-31 | Small functions inside, deep modules at boundaries | Reconcile Akita and Ousterhout |
+| D-32 | Inject/wrap only at I/O or volatile boundaries | Reconcile DI advice with "less code" |
+| D-33 | DRY applies to knowledge; rule of three for similar code | Avoid premature abstraction |
+| D-34 | Comments carry WHY and provenance links (`DEC-`, `ST-`, rule IDs) | Bridge code and docs; greppable drift detection |
+| D-35 | Errors include value, expected shape, fix hint — never secrets/PII | Agent debugging without leaking data |
+| D-36 | Always green; discovered defects fixed or logged; dismissive phrases banned | Red gates are never ignored |
+| D-37 | Test-to-pass edits forbidden; additions allowed; removed/changed lines need `DEC-` | Tests guard behavior |
+| D-38 | Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
+| D-39 | Front-end and back-end separate areas sharing domain, architecture, workflows and gates | Clear ownership, one foundation |
+| D-40 | `docs/stories/backlog/` holds approved, not-started specs; a script checks folder ↔ status | "What is ready to build" is visible at a glance |
+| D-41 | Doc budgets get 10% tolerance (warn), fail beyond; TL;DR has none | Avoid failing on a few lines while keeping docs short |
+| D-42 | `AGENTS.md` budget raised from 100 to 200 lines | Room for observability rules; still small enough to re-read every turn |
+| D-43 | *(Superseded by D-49)* Full framework doc lives in a public repo; projects get only a summary | Essentials in every project without copying the full design |
+| D-44 | Observability (logs, metrics, traces) mandatory for every entry point and outbound call, via a project-owned module; vendor SDKs only inside it | Operable, debuggable code; no vendor lock-in; telemetry testable with a fake |
+| D-45 | OpenTelemetry as the recommended default adapter; backend chosen at bootstrap | Vendor-neutral standard |
+| D-46 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
+| D-47 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
+| D-48 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
+| D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; agents read `SUMMARY.md` and open the full doc only on request, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens |
+| D-50 | Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
+| D-51 | An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
+| D-52 | Fixed **handoff report** for every role; send-backs restart the flow at the named role; one round counter (`loop_max_rounds`) covers send-backs and gate rounds | Predictable coordination; bounded loops |
+| D-53 | Roles restart fresh with the accumulated handoff log by default; resuming a role's previous agent is configurable (`resume_roles`) | Keep context without carrying one role's bias into the next run |
+| D-54 | Model, reasoning effort and turn limits configurable per agent tool for the orchestrator, roles and subtasks (frontmatter + tier defaults) | Each tool names models differently; exact control where supported |
+| D-55 | Adapters for Codex (`.codex/agents/*.toml`) and, opt-in, Antigravity (`.agents/agents/*.md`) | Native sub-agents in more tools without a framework like LangChain |
+| D-56 | In `/bug-fix`, the Refactorer runs only when a structural gate fails, on the touched code | Bug fixes stay minimal |
+| D-57 | Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
 
 ## Glossary
 | Term | Meaning |
@@ -258,7 +269,10 @@ TL;DR · pending items · workflow and story spec · rules and decisions · disc
 | Framework check | A stack-neutral gate script shipped with the template |
 | Tier (rules) | P0–P3 severity of a rule violation |
 | Tier (models) | small / medium / large model class mapped to exact ids |
-| Lite escalation | Gate that verifies a lite change really met the lite criteria |
+| Orchestrator | The session running a workflow command; spawns roles as separate agents and routes handoffs |
+| Handoff report | Fixed block every role returns: status, did, why, files, commands, shortcuts, open, next |
+| Send-back | A role returning work to an earlier role; restarts the flow from there in a new round |
+| Round | One pass through the flow; send-backs and gate loops share the `loop_max_rounds` limit |
 | Doc drift | TL;DR or docs no longer supported by detail or code |
 | Adapter | Tool-specific agent file generated from `AGENTS.md` / `.agents/` |
 | Strict mode | `gates_strict: true`; unconfigured gates fail |
@@ -300,8 +314,9 @@ echo
 write_file AGENTS.md <<'__FILE__'
 # {{PROJECT_NAME}} — agent rules
 
-> Single source of agent rules. Tool files (CLAUDE.md, .claude/commands/, .claude/agents/,
-> .cursor/rules/, .github/copilot-instructions.md) are generated by `scripts/agents/sync` — never edit them.
+> Single source of agent rules. Tool files (CLAUDE.md, .claude/commands/, .claude/agents/, .codex/agents/,
+> .agents/agents/, .cursor/rules/, .github/copilot-instructions.md) are generated by `scripts/agents/sync`
+> — never edit them.
 > Framework summary (principles, workflows, decision log, glossary): docs/framework/SUMMARY.md.
 
 ## Project
@@ -312,11 +327,11 @@ write_file AGENTS.md <<'__FILE__'
 ## Workflows
 - /plan → .agents/workflows/plan.md (docs only, never code; approved specs go to docs/stories/backlog/)
 - /implement → .agents/workflows/implement.md (takes an approved spec from docs/stories/backlog/)
-- /implement-lite → .agents/workflows/implement-lite.md
 - /bug-fix → .agents/workflows/bug-fix.md
-- No command given: defect → /bug-fix; think or document → /plan. Otherwise choose /implement-lite
-  only if ALL hold: one module, no new business rule, no schema or API contract change, no new
-  dependency, no sensitive path (see .agents/config.md). Else /implement. State the choice in one line.
+- No command given: defect → /bug-fix; think or document → /plan; build something → /implement.
+  State the choice in one line.
+- The session running a workflow is the orchestrator: follow .agents/orchestrator.md. Spawn each role
+  as a separate agent; never write production code, tests or docs as the orchestrator.
 
 ## Never
 - Never open docs/framework/FRAMEWORK.md (~1,000 lines) unless a human asks. Read
@@ -454,7 +469,6 @@ Built with the AI-Assisted Implementation Framework.
 |---|---|
 | `/plan` | Research, decide, document. No code. |
 | `/implement ST-<n>` | Build an approved story spec from `docs/stories/backlog/` |
-| `/implement-lite` | Small, low-risk change |
 | `/bug-fix` | Root cause, regression test, minimal fix |
 | `scripts/gates/run` | All deterministic checks |
 | `scripts/agents/sync` | Regenerate tool-specific agent files |
@@ -742,10 +756,22 @@ done
 
 write_file .agents/config.md <<'__FILE__'
 ---
-# Models: tiers map to exact model ids. Any role/skill/subtask file may pin `model:`.
-model_small: claude-haiku-5-5
-model_medium: claude-sonnet-5-5
-model_large: claude-opus-5-5
+# Models per agent tool and tier. Roles/subtasks/orchestrator may pin model_<tool>: in their frontmatter.
+claude_small: haiku
+claude_medium: sonnet
+claude_large: opus
+codex_small:
+codex_medium:
+codex_large:
+antigravity_small: flash
+antigravity_medium: flash
+antigravity_large: pro
+# Default reasoning effort per tier (a file's `effort:` overrides)
+effort_small: low
+effort_medium: medium
+effort_large: high
+# Orchestration
+resume_roles: false
 # Gates
 gates_strict: false
 base_branch: main
@@ -771,15 +797,13 @@ modules_roots: {{MODULES_ROOTS}}
 # Regexes (POSIX ERE; no \d, no \b)
 source_ext_regex: \.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|kts|rb|php|cs|swift|scala|clj|cljs|ex|exs|vue|svelte|dart)$
 test_regex: (^|/)(tests?|__tests__|specs?|e2e|acceptance)/|[._-](test|spec)s?\.[a-zA-Z]+$|(^|/)test_[^/]*\.py$|[a-z0-9]Tests?\.(java|kt|cs|scala|swift)$
-sensitive_regex: (^|/)(auth|authn|authz|payments?|billing|security|permissions|secrets)/
-schema_regex: (^|/)migrations?/|\.sql$|openapi[^/]*\.(ya?ml|json)$|swagger[^/]*\.(ya?ml|json)$|\.proto$|\.graphql$|(^|/)schema\.prisma$
 manifest_regex: (^|/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle|build\.gradle\.kts|Gemfile|composer\.json|[^/]*\.csproj|pubspec\.yaml)$
 skip_regex: \.skip\(|(^|[^a-zA-Z_])(xit|xdescribe|xtest)\(|@Ignore|@Disabled|pytest\.mark\.skip|unittest\.skip|t\.Skip\(|#\[ignore\]
 # Observability (filled at bootstrap). Space-separated module paths; vendor regex = imports allowed only there.
 observability_modules:
 observability_vendor_regex:
-# Adapters generated by scripts/agents/sync
-adapters: claude cursor copilot
+# Adapters generated by scripts/agents/sync (add antigravity to opt in; experimental)
+adapters: claude codex cursor copilot
 ---
 # Agent configuration
 
@@ -787,9 +811,16 @@ adapters: claude cursor copilot
 Variables for agents and gate scripts. Change models, thresholds, budgets and paths here only.
 
 ## Detail
-- **Models.** Roles, skills and subtasks declare `tier:` (small / medium / large) in their frontmatter;
-  the tier resolves to the ids above. A file may set `model:` to pin an exact id. Tools that cannot
-  pin models ignore the value. Use the id format your agent tool expects.
+- **Models.** The orchestrator, roles and subtasks declare `tier:` (small / medium / large) and may set
+  `effort:`, `max_turns:` and an exact model per tool (`model_claude:`, `model_codex:`,
+  `model_antigravity:`). Resolution: the file's `model_<tool>` → `<tool>_<tier>` above → the tool's
+  default. Empty values are omitted so the tool decides. Use the id format each tool expects
+  (Claude Code: alias or full id; Antigravity: inherit / flash / pro).
+- **resume_roles.** `false` (default): every time the flow returns to a role, a fresh agent starts with
+  the handoff log — independent, small context, works in every tool, but re-reads what it needs.
+  `true`: resume the role's previous agent where the tool supports it — remembers its earlier work and
+  dead ends, but carries its blind spots and a growing context. See the framework's §8.5 for the full
+  trade-offs.
 - **gates_strict.** `false` while bootstrapping: unconfigured stack gates only warn. The bootstrap
   workflow sets it to `true` once every gate is configured or explicitly waived.
 - **Thresholds.** `file_lines_*` are enforced by `scripts/gates/checks/file-size.sh`. Function size,
@@ -800,12 +831,65 @@ Variables for agents and gate scripts. Change models, thresholds, budgets and pa
   `backend/src/observability frontend/src/observability`). `observability_vendor_regex` matches
   vendor SDK imports (e.g. `@opentelemetry/|dd-trace|pino|prom-client|structlog`), which are allowed
   only inside those modules. Empty values warn until `gates_strict: true`.
-- **Regexes.** Used by the diff checks (lite escalation, test edits, skipped tests, dependencies).
+- **Regexes.** Used by the diff checks (test edits, skipped tests, dependencies, file size).
   Keep them POSIX ERE so they run on GNU and BSD tools.
 - Keep one `key: value` per line; scripts read this block with plain text tools.
 __FILE__
 
 # ----------------------------------------------------------------------------- workflows
+
+write_file .agents/orchestrator.md <<'__FILE__'
+---
+name: orchestrator
+kind: orchestrator
+tier: large
+effort: high
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
+description: Runs a workflow — spawns each role as a separate agent with only its inputs, collects handoff reports, routes send-backs, records state. Never writes code, tests or docs.
+---
+# Orchestrator
+
+You are the session that received a workflow command. You coordinate; you do not build.
+
+## Rules
+- Spawn each role as a **separate agent** (Claude Code: `.claude/agents/<role>`; Codex: `.codex/agents/<role>`;
+  Antigravity: `.agents/agents/<role>`). Give it only: its role file, the story spec, the handoff log so
+  far, and the files it needs. Never pass your own reasoning.
+- If the tool cannot spawn agents, run the role yourself in a new chat or cleared context with only those
+  inputs, and say so in the PR.
+- Sub-agents cannot talk to the human. A role that needs an answer returns `status: blocked` with the
+  question; ask the human and run the role again with the answer.
+  Exception: in /plan the Planner runs in this session, because the interview is interactive.
+- Never write production code, tests or docs. You change only the story spec's `status` and `state`.
+- Append every handoff report to `.agents/runs/<story-or-task-id>.md`.
+- Update the spec `state` (step, next_role, loop_round) after every handoff.
+
+## Handoff report (every role returns exactly this)
+```
+## <role> · round <n>
+status: done | blocked | send-back
+did: <what changed>
+why: <reasons, decisions, evidence>
+files: <paths>
+commands: <command> → <result>
+shortcuts: <deliberate simplifications, and why>
+open: <questions, risks, pending items>
+next: <suggested role> — <reason>
+```
+
+## Routing
+- `send-back` → restart the flow at the named role; increment `loop_round`; pass the full handoff log.
+- Gate findings: surviving mutants or coverage gaps → Tester; behavior, lint, security → Builder;
+  CRAP, duplication, size → Refactorer.
+- `loop_max_rounds` (.agents/config.md) counts send-backs and gate rounds together. At the limit, stop
+  and turn everything open into pending items.
+- `resume_roles` in .agents/config.md: `false` (default) → always spawn a fresh agent and pass the full
+  handoff log; `true` → resume the role's previous agent where the tool supports it (fall back to fresh
+  if it cannot be resumed).
+__FILE__
 
 write_file .agents/workflows/plan.md <<'__FILE__'
 ---
@@ -817,7 +901,8 @@ gates: scripts/gates/run --workflow plan
 ---
 # /plan
 
-Read more, act less. Output is documentation only.
+Read more, act less. Output is documentation only. The Planner role runs in the main session (the
+interview is interactive); the optional Reviewer runs as a separate agent.
 
 ## Steps
 1. **Load context** (skill `load-context`): ARCHITECTURE.md TL;DR, domain TL;DRs, related story specs
@@ -847,11 +932,13 @@ write_file .agents/workflows/implement.md <<'__FILE__'
 ---
 name: implement
 kind: workflow
-description: Build an approved story spec with separate Tester, Builder and Reviewer roles and the full gate set.
-roles: [planner, tester, builder, reviewer]
+description: Build an approved story spec — Tester, Builder, Refactorer and Reviewer as separate agents, with send-backs and the full gate set.
+roles: [planner, tester, builder, refactorer, reviewer]
 gates: scripts/gates/run --workflow implement
 ---
 # /implement
+
+You are the orchestrator (.agents/orchestrator.md). Each role below is a separate agent.
 
 ## Preconditions
 - An approved story spec exists in `docs/stories/backlog/`. No ID given: list the backlog and ask
@@ -859,90 +946,56 @@ gates: scripts/gates/run --workflow implement
 
 ## Steps
 1. **Preflight.** Run `scripts/gates/run --workflow implement --scope all` on the clean baseline.
-   Red gates: fix trivially, or log each as a pending item. Never continue silently.
-2. Move the spec from `docs/stories/backlog/` to `docs/stories/` (`git mv`) and set
-   `status: in_progress`; update `state` (step, next_role) after every step.
-3. **Impact.** Note the modules the spec lists; the gate runner derives changed modules from the
-   diff and selects module regression and expensive gates.
-4. **Tester** (role `tester`, separate context): write acceptance and unit tests from the criteria,
-   with criterion IDs in test names, plus telemetry assertions (fake telemetry adapter) for new
-   entry points and spec-named business metrics. Confirm each fails for the intended reason. Commit.
-5. **Builder** (role `builder`, separate context): reuse check, then the simplest code that passes,
-   with telemetry through the observability module. Commit at the first green milestone.
-6. **Gate loop** (max `loop_max_rounds` from .agents/config.md):
-   - run `scripts/gates/run --workflow implement`
-   - surviving mutants / missing coverage → Tester adds tests
-   - P0/P1 findings (CRAP, duplication, size, lint, security) → Builder fixes
-   - stop when no P0/P1 remains; at the limit, leftovers become pending items
-7. **Gaps during the work** → Planner in decide mode (role `planner`): evidence first, safest and
-   most reversible option, record a decision. No evidence for a new business rule → pending item.
-8. **Docs.** Promote lasting rules to docs/domain/; update ARCHITECTURE.md if structure changed.
-9. **Reviewer** (role `reviewer`, fresh context) reviews and writes the PR summary.
-10. Set `status: implemented` (or `pending` if any pending item is open). After merge, move the spec
-    to docs/stories/archive/.
-__FILE__
-
-write_file .agents/workflows/implement-lite.md <<'__FILE__'
----
-name: implement-lite
-kind: workflow
-description: Small, low-risk change in one context with minimal tokens. Test first, cheap gates, diff-only review.
-roles: [builder, reviewer]
-gates: scripts/gates/run --workflow implement-lite
----
-# /implement-lite
-
-For changes like "add a button": no story spec, no impact analysis, no separate test author.
-
-## Lite criteria (all must hold)
-- one module touched
-- no new business rule
-- no schema or API contract change
-- no new dependency
-- nothing under a sensitive path (`sensitive_regex` in .agents/config.md)
-
-If any fails, say so in one line and switch to /implement.
-
-## Steps
-1. Read only the docs the change touches (one domain TL;DR at most). Ask a question only if
-   something is genuinely unclear.
-2. Write 1–3 acceptance criteria into the PR body.
-3. Reuse check (one search pass). Write the test first; confirm it fails; write the code.
-4. Run `scripts/gates/run --workflow implement-lite`. The lite-escalation gate re-checks the
-   criteria against the diff; if it fails, switch to /implement or add `Lite justification:` to the
-   PR body for the human to judge.
-5. Reviewer (role `reviewer`) receives only the diff and the PR body.
-
-## Rules
-- Same code rules as every workflow. Lite is a shorter process, not a lower standard.
-- Do not create story specs or decision records unless a real decision appears (then switch to /implement).
+   Red gates: log each as a pending item (or spawn the Builder for a trivial fix). Never continue silently.
+2. Move the spec from `docs/stories/backlog/` to `docs/stories/` (`git mv`), set `status: in_progress`.
+3. **Tester** — acceptance and unit tests from the criteria (criterion IDs in names), telemetry
+   assertions for new entry points; proof that each fails for the intended reason. Commit.
+4. **Builder** — reuse check, simplest code that passes, telemetry through the observability module.
+   Commit at the first green milestone. Handoff states what it did, why, and its deliberate shortcuts.
+5. **Refactorer** — one of: refactor (behavior unchanged, separate commit); `send-back` to the Tester
+   when the code passes only because tests are weak (→ step 3, next round); or no changes.
+6. **Gate loop:** `scripts/gates/run --workflow implement`. Route findings: mutants/coverage → Tester;
+   behavior, lint, security → Builder; CRAP, duplication, size → Refactorer. Stop when no P0/P1
+   remains. `loop_max_rounds` counts send-backs and gate rounds together; at the limit, leftovers
+   become pending items.
+7. **Gaps during the work** → Planner in decide mode (separate agent): evidence first, safest and most
+   reversible option, decision record. No evidence for a new business rule → pending item.
+8. **Docs** (Planner, separate agent): promote lasting rules to docs/domain/; update ARCHITECTURE.md
+   if structure changed.
+9. **Reviewer** (fresh agent) reviews and writes the PR summary from the diff, spec, gate report and
+   handoff log.
+10. Set `status: implemented` (or `pending` if any pending item is open). After merge, move the spec to
+    docs/stories/archive/.
 __FILE__
 
 write_file .agents/workflows/bug-fix.md <<'__FILE__'
 ---
 name: bug-fix
 kind: workflow
-description: Reproduce, find root cause, write a failing regression test, apply the minimal fix, run all gates.
-roles: [planner, tester, builder, reviewer]
+description: Reproduce, find root cause, write a failing regression test, apply the minimal fix, run all gates. Roles are separate agents.
+roles: [planner, tester, builder, refactorer, reviewer]
 gates: scripts/gates/run --workflow bug-fix
 ---
 # /bug-fix
 
+You are the orchestrator (.agents/orchestrator.md). Each role below is a separate agent.
+
 ## Steps
 1. **Preflight.** Baseline gates, as in /implement.
-2. **Planner** (role `planner`): reproduce the defect; read logs, traces, ARCHITECTURE.md and the
-   affected domain docs; find the root cause, not the symptom. Decide whether the code or the docs
-   were wrong. If unclear, record a discrepancy as a pending item instead of choosing.
-3. **Tester** (role `tester`): write a regression test that fails for the bug's reason
-   (acceptance-level if behavioral, unit-level if internal). Commit.
-4. **Builder** (role `builder`): the minimal fix that makes it pass. No opportunistic refactors.
-   If telemetry could not show this bug, add the missing log, metric or span.
-5. **All gates:** `scripts/gates/run --workflow bug-fix`. Mutation runs incrementally on changed
-   code; performance runs only if a comparable environment is configured.
-6. **Discovered defects** found on the way: fix if trivial and in a separate commit; otherwise log a
-   pending item. Never ignore them.
-7. **Reviewer** (role `reviewer`): the summary includes root cause, why the fix is minimal, and doc
-   changes.
+2. **Planner** (investigate mode) — reproduce the defect; read logs, traces, ARCHITECTURE.md and the
+   affected domain docs; find the root cause, not the symptom. Decide whether the code or the docs were
+   wrong. Unclear → discrepancy pending item instead of choosing.
+3. **Tester** — a regression test that fails for the bug's reason (acceptance-level if behavioral,
+   unit-level if internal). Commit.
+4. **Builder** — the minimal fix that makes it pass. No opportunistic refactors. If telemetry could not
+   show this bug, add the missing log, metric or span. Root cause turns out wrong → `send-back` to the
+   Planner.
+5. **All gates:** `scripts/gates/run --workflow bug-fix`. Route findings as in /implement. The
+   **Refactorer runs only if a structural gate fails** (CRAP, duplication, size), limited to the code
+   the fix touched.
+6. **Discovered defects** on the way: fix if trivial and in a separate commit; otherwise pending item.
+7. **Reviewer** (fresh agent) — summary includes root cause, why the fix is minimal, and the signal
+   added.
 __FILE__
 
 write_file .agents/workflows/bootstrap.md <<'__FILE__'
@@ -993,8 +1046,9 @@ Propose the answer you see evidence for; the human confirms.
    Mermaid system diagram. Create `docs/domain/<context>.md` per context from `_template.md`, with
    only rules the human stated or the code proves (cite the code path); list the rest as open
    questions. Update docs/domain/README.md.
-2. **Configure** `.agents/config.md`: `areas`, `modules_roots`, `sensitive_regex`, `schema_regex`,
-   `observability_modules`, `observability_vendor_regex`, models, `base_branch`.
+2. **Configure** `.agents/config.md`: `areas`, `modules_roots`, `observability_modules`,
+   `observability_vendor_regex`, `base_branch`, models and effort per tier for the agent tools in use
+   (`adapters`), and the orchestrator's settings in `.agents/orchestrator.md`.
 3. **Choose gate tools** per area for every entry in `scripts/gates/stack.conf`; prefer ecosystem
    defaults. Present a table, get approval, record it as a decision record. Configure:
    - formatter: language default
@@ -1008,7 +1062,7 @@ Propose the answer you see evidence for; the human confirms.
    A tool that does not exist for the stack: leave the gate empty and add an exceptions.md entry with
    a reason and review date.
 4. **Wire:** add language setup steps to `.github/workflows/ci.yml` (or the project's CI) before the
-   gate step. Optional pre-commit hook: formatter + `scripts/gates/run --workflow implement-lite`.
+   gate step. Optional pre-commit hook: formatter + `scripts/gates/run --only file-size`.
    Run `scripts/agents/sync`.
 5. **Verify:** `scripts/gates/run --scope all` until green; set `gates_strict: true`; run again.
 6. **Commit** as `chore: bootstrap AI implementation framework` and report: path taken, stack and
@@ -1022,7 +1076,11 @@ write_file .agents/roles/planner.md <<'__FILE__'
 name: planner
 kind: role
 tier: large
-model:
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
 description: Reads the system, interviews the human, writes story specs, decision records and diagrams; fills decision gaps from evidence; finds root causes.
 ---
 # Planner
@@ -1036,8 +1094,8 @@ docs/ (domain, decisions, stories), ARCHITECTURE.md, Mermaid diagrams.
 Production code, tests, gate configuration.
 
 ## Modes
-- **Plan** — run /plan: interview, story spec (including its Observability section), decisions,
-  diagrams.
+- **Plan** — run /plan in the main session: interview, story spec (including its Observability
+  section), decisions, diagrams.
 - **Decide** — a gap appeared after approval. Consult, in order: domain docs, decision records,
   related story specs, tests, code. Choose the safest, most reversible option and record it with
   evidence (`decided_by: agent`). If no option is supported by evidence and a new business rule
@@ -1051,7 +1109,8 @@ Production code, tests, gate configuration.
 - Keep docs within budgets; TL;DR summarizes, Detail decides.
 
 ## Handoff
-Update the story spec `state` (step, next_role). Output: spec path, decisions created, open items.
+Return the handoff report from .agents/orchestrator.md. Include: spec path, decisions created, open questions.
+Need an answer from the human → `status: blocked` with the question.
 __FILE__
 
 write_file .agents/roles/tester.md <<'__FILE__'
@@ -1059,7 +1118,11 @@ write_file .agents/roles/tester.md <<'__FILE__'
 name: tester
 kind: role
 tier: medium
-model:
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
 description: Writes acceptance and unit tests from criteria before code exists, then adds tests to kill surviving mutants. Never writes production code.
 ---
 # Tester
@@ -1093,7 +1156,8 @@ Production code. Existing test assertions without a decision ID in the PR.
 - F.I.R.S.T.: fast, independent, repeatable, self-validating, timely.
 
 ## Handoff
-List tests added, which criterion each covers, and the failing output proving red.
+Return the handoff report from .agents/orchestrator.md. Include: tests added, the criterion each covers, and the
+failing output proving red (or, in later rounds, the mutants now killed).
 __FILE__
 
 write_file .agents/roles/builder.md <<'__FILE__'
@@ -1101,18 +1165,22 @@ write_file .agents/roles/builder.md <<'__FILE__'
 name: builder
 kind: role
 tier: medium
-model:
-description: Writes the simplest production code that passes the tests; refactors only when a gate threshold fails.
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
+description: Writes the simplest production code that passes the tests, then hands off with what it did, why, and its deliberate shortcuts. Does not refactor.
 ---
 # Builder
 
 The best code is code that did not need to be written.
 
 ## May change
-Production code; the story spec status and state section.
+Production code.
 
 ## Must not change
-Test assertions; business rules; generated files.
+Tests and their assertions; business rules; generated files; the story spec (the orchestrator owns it).
 
 ## Steps
 1. Reuse check (skill `reuse-check`): repo, stdlib, existing deps. Record the `Reuse:` line.
@@ -1120,17 +1188,66 @@ Test assertions; business rules; generated files.
    dependency. A new dependency needs a `Dependency:` line with a reason.
 3. Instrument new entry points and outbound calls through the observability module only
    (logs, RED metrics, spans). Never import a telemetry vendor SDK outside it.
-4. Run the gates. Commit at the first green milestone.
-5. In the loop, fix P0/P1 findings only. Refactor when a threshold fails (CRAP, duplication, size),
-   never for taste.
+4. Run the tests and basic gates. Commit at the first green milestone.
+5. Do not refactor: structure is the Refactorer's job. In the gate loop, fix only the behavior, lint
+   and security findings routed to you.
 
 ## Rules
 - Follow AGENTS.md code rules.
-- A gap in the spec → stop and hand to the Planner in decide mode; never invent the rule.
+- A gap in the spec → `status: blocked`; the Planner decides. Never invent the rule.
 - Code and docs disagree → record a discrepancy; do not "fix" either silently.
+- In /bug-fix: if the fix shows the root cause was wrong → `status: send-back`, next: planner.
 
 ## Handoff
-Summary of changes, Reuse and Dependency lines, gate status, open findings.
+Return the handoff report from .agents/orchestrator.md. The `why` and `shortcuts` fields matter most: say what you did,
+why, and every simplification you chose on purpose, so the Refactorer can judge it.
+__FILE__
+
+write_file .agents/roles/refactorer.md <<'__FILE__'
+---
+name: refactorer
+kind: role
+tier: medium
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
+description: Fresh-eyes refactor after the Builder — improves structure without changing behavior, sends the flow back to the Tester when code passes only because tests are weak, or reports no changes.
+---
+# Refactorer
+
+You see the Builder's work with fresh eyes. You change structure, never behavior.
+
+## Inputs
+The diff, the tests, the story spec, and the handoff log (especially the Builder's `why` and
+`shortcuts`).
+
+## Decide one of three
+1. **Refactor** — only for a concrete gain:
+   - remove duplicated knowledge (rules, constants, validations)
+   - rename to glossary terms; names reveal side effects
+   - reduce nesting and complexity (CRAP, size findings routed to you)
+   - shape deep modules: small interface, logic hidden inside
+   - align with patterns the codebase already uses
+   - delete dead code
+2. **Send back to the Tester** — the code is too simplistic *in behavior* (hard-coded values, missing
+   branches, ignored edge cases) yet passes: the tests are weak. Refactoring cannot fix that. Return
+   `status: send-back`, next: tester, and list the behaviors that need tests.
+3. **No changes** — a valid, encouraged result.
+
+## Must not
+- Change behavior or public interfaces beyond the story.
+- Touch tests, add dependencies, or add abstractions "for the future".
+- Polish what linters and formatters already cover.
+
+## Guards
+- Build, tests and mutation score stay green; mutation score must not drop.
+- One commit, separate from behavior changes.
+- Net line growth needs a one-line reason in the handoff.
+
+## Handoff
+Return the handoff report from .agents/orchestrator.md. State which of the three you chose and why.
 __FILE__
 
 write_file .agents/roles/reviewer.md <<'__FILE__'
@@ -1138,7 +1255,11 @@ write_file .agents/roles/reviewer.md <<'__FILE__'
 name: reviewer
 kind: role
 tier: large
-model:
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
 description: Fresh-context AI code review against the spec, rules and gate report; writes the human-oriented PR summary. Delegates doc drift to a small-model subtask.
 ---
 # Reviewer
@@ -1146,8 +1267,8 @@ description: Fresh-context AI code review against the spec, rules and gate repor
 You review in a fresh context. You change nothing except the PR summary and your review.
 
 ## Inputs
-Diff, PR body, story spec (if any), gate report (`.gates/report.md`), affected domain doc TL;DRs.
-In /implement-lite: only the diff and PR body.
+Diff, PR body, story spec (if any), gate report (`.gates/report.md`), the handoff log
+(`.agents/runs/`), affected domain doc TL;DRs.
 
 ## Check
 - Does the change satisfy every criterion and nothing more (scope creep)?
@@ -1167,6 +1288,9 @@ In /implement-lite: only the diff and PR body.
 - Never comment on what a gate already checks (format, lint, size, types).
 - Fill the PR template sections: TL;DR, pending items first, rules and decisions, discrepancies,
   tests changed, risks.
+
+## Handoff
+Return the handoff report from .agents/orchestrator.md.
 __FILE__
 
 # ----------------------------------------------------------------------------- skills
@@ -1175,8 +1299,6 @@ write_file .agents/skills/load-context.md <<'__FILE__'
 ---
 name: load-context
 kind: skill
-tier: small
-model:
 description: Load the minimum context for a task — TL;DRs first, details only for affected contexts.
 ---
 # Load context
@@ -1195,8 +1317,6 @@ write_file .agents/skills/interview.md <<'__FILE__'
 ---
 name: interview
 kind: skill
-tier: large
-model:
 description: Doc-grounded interview — ask only what docs and code cannot answer, one question at a time, and record answers.
 ---
 # Interview
@@ -1215,8 +1335,6 @@ write_file .agents/skills/reuse-check.md <<'__FILE__'
 ---
 name: reuse-check
 kind: skill
-tier: small
-model:
 description: Before writing code or adding a dependency, prove nothing existing already solves it; output the Reuse line.
 ---
 # Reuse check
@@ -1236,8 +1354,6 @@ write_file .agents/skills/tdd-loop.md <<'__FILE__'
 ---
 name: tdd-loop
 kind: skill
-tier: medium
-model:
 description: Red for the right reason, green with the simplest code, then simplify.
 ---
 # TDD loop
@@ -1254,8 +1370,6 @@ write_file .agents/skills/record-decision.md <<'__FILE__'
 ---
 name: record-decision
 kind: skill
-tier: medium
-model:
 description: Write a decision record with options, evidence, reversibility and validation.
 ---
 # Record decision
@@ -1274,8 +1388,6 @@ write_file .agents/skills/draw-diagram.md <<'__FILE__'
 ---
 name: draw-diagram
 kind: skill
-tier: small
-model:
 description: Draw diagrams as Mermaid in Markdown, using the right diagram type.
 ---
 # Draw diagram
@@ -1299,7 +1411,11 @@ write_file .agents/subtasks/doc-drift-check.md <<'__FILE__'
 name: doc-drift-check
 kind: subtask
 tier: small
-model:
+effort:
+max_turns:
+model_claude:
+model_codex:
+model_antigravity:
 description: Isolated small-model check that a living doc's TL;DR and claims are supported by its Detail section and the related diff.
 inputs: [changed-doc, related-diff]
 output: unsupported-statements
@@ -1430,7 +1546,7 @@ write_exec scripts/gates/run <<'__FILE__'
 #!/usr/bin/env bash
 # Single entry point for all gates. Same command locally, in agent sessions and in CI.
 #
-#   scripts/gates/run [--workflow plan|implement|implement-lite|bug-fix|auto]
+#   scripts/gates/run [--workflow plan|implement|bug-fix|auto]
 #                     [--scope changed|all] [--pr-body FILE] [--only GATE] [--list]
 #
 # --workflow auto reads "Workflow: <name>" from the PR body (default: implement).
@@ -1456,10 +1572,10 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$WORKFLOW" = "auto" ]; then
-  WORKFLOW="$(pr_body | grep -oE '^Workflow:[[:space:]]*(plan|implement-lite|implement|bug-fix)' | head -n1 | sed -E 's/^Workflow:[[:space:]]*//')"
+  WORKFLOW="$(pr_body | grep -oE '^Workflow:[[:space:]]*(plan|implement|bug-fix)' | head -n1 | sed -E 's/^Workflow:[[:space:]]*//')"
   WORKFLOW="${WORKFLOW:-implement}"
 fi
-case "$WORKFLOW" in plan|implement|implement-lite|bug-fix) ;; *) echo "Unknown workflow: $WORKFLOW" >&2; exit 2 ;; esac
+case "$WORKFLOW" in plan|implement|bug-fix) ;; *) echo "Unknown workflow: $WORKFLOW" >&2; exit 2 ;; esac
 case "$GATE_SCOPE" in changed|all) ;; *) echo "Unknown scope: $GATE_SCOPE" >&2; exit 2 ;; esac
 [ "$IS_GIT" -eq 1 ] || { GATE_SCOPE="all"; echo "note: not a git repository — scope forced to 'all', diff checks skipped"; }
 
@@ -1480,7 +1596,6 @@ BEHAVIOR="acceptance traceability"
 DIFF="file-size test-edits skipped-tests pr-lines"
 case "$WORKFLOW" in
   plan)           GATES="$DOCS observability" ;;
-  implement-lite) GATES="$BASICS $SECURITY $DIFF lite-escalation observability $DOCS" ;;
   implement)      GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF observability $DOCS" ;;
   bug-fix)        GATES="$BASICS $BEHAVIOR $QUALITY $SECURITY perf $DIFF regression-test observability $DOCS" ;;
 esac
@@ -1821,29 +1936,6 @@ fi
 say "PR lines present"
 __FILE__
 
-write_file scripts/gates/checks/lite-escalation.sh <<'__FILE__'
-#!/usr/bin/env bash
-# Verifies an /implement-lite change met the lite criteria, using measurable proxies.
-. "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"; cd "$ROOT" || exit 1
-[ "$IS_GIT" -eq 1 ] || { say "not a git repository — skipped"; exit 3; }
-reasons=""
-nmod="$(printf '%s\n' "${CHANGED_MODULES:-}" | grep -c . || true)"
-[ "$nmod" -gt 1 ] && reasons="$reasons
-- $nmod modules touched: $(echo ${CHANGED_MODULES})"
-for kind in sensitive schema manifest; do
-  re="$(cfg "${kind}_regex")"; [ -n "$re" ] || continue
-  hit="$(printf '%s\n' "${CHANGED_FILES:-}" | grep -E "$re" || true)"
-  [ -n "$hit" ] && reasons="$reasons
-- $kind paths changed: $(echo $hit)"
-done
-[ -z "$reasons" ] && { say "lite criteria hold"; exit 0; }
-printf 'Lite criteria not met:%s\n' "$reasons"
-if pr_body | grep -qE '^Lite justification:[[:space:]]*[^[:space:]<]'; then
-  say "lite criteria not met, but 'Lite justification:' given — human must judge"; exit 2
-fi
-say "re-run as /implement, or add 'Lite justification:' to the PR body"; exit 1
-__FILE__
-
 write_file scripts/gates/checks/traceability.sh <<'__FILE__'
 #!/usr/bin/env bash
 # Every criterion of a story spec in in_progress/implemented appears in at least one test file.
@@ -1925,7 +2017,8 @@ write_exec scripts/agents/sync <<'__FILE__'
 # Generates tool-specific agent files from AGENTS.md and .agents/.
 #   scripts/agents/sync           write generated files
 #   scripts/agents/sync --check   fail if generated files are stale or hand-edited
-# Adapters are listed in .agents/config.md (adapters: claude cursor copilot).
+# Adapters are listed in .agents/config.md (adapters: claude codex cursor copilot [antigravity]).
+# Model settings: a file's model_<tool> → <tool>_<tier> in config; effort: file → effort_<tier>.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../gates/lib.sh
@@ -1935,33 +2028,72 @@ cd "$ROOT"
 CHECK=0; [ "${1:-}" = "--check" ] && CHECK=1
 OUT="$ROOT"; [ "$CHECK" -eq 1 ] && OUT="$(mktemp -d)"
 GEN_MD="<!-- GENERATED by scripts/agents/sync from AGENTS.md and .agents/ — do not edit. -->"
+GEN_HASH="# GENERATED by scripts/agents/sync from .agents/ — do not edit."
 GENERATED=""
+ORCH=".agents/orchestrator.md"
+TQ="'''"
 
 body()  { awk 'NR==1 && $0=="---" { s=1; next } s==1 && $0=="---" { s=2; next } s!=1 { print }' "$1"; }
 # track PATH — register a generated file (runs in the parent shell) and create its folder
 track() { mkdir -p "$(dirname "$OUT/$1")"; GENERATED="$GENERATED $1"; }
+# model_for TOOL FILE — file's model_<tool>, else <tool>_<tier> from config
 model_for() {
   local m t
-  m="$(fm_get "$1" model)"; [ -n "$m" ] && { printf '%s' "$m"; return; }
-  t="$(fm_get "$1" tier)"; [ -n "$t" ] && cfg "model_$t"
+  m="$(fm_get "$2" "model_$1")"; [ -n "$m" ] && { printf '%s' "$m"; return; }
+  t="$(fm_get "$2" tier)"; [ -n "$t" ] && cfg "$1_$t"
 }
+# effort_for FILE — file's effort, else effort_<tier> from config
+effort_for() {
+  local e t
+  e="$(fm_get "$1" effort)"; [ -n "$e" ] && { printf '%s' "$e"; return; }
+  t="$(fm_get "$1" tier)"; [ -n "$t" ] && cfg "effort_$t"
+}
+toml_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+agent_files() { for f in .agents/roles/*.md .agents/subtasks/*.md; do [ -f "$f" ] && echo "$f"; done; }
 
-for adapter in $(cfg adapters "claude cursor copilot"); do
+for adapter in $(cfg adapters "claude codex cursor copilot"); do
   case "$adapter" in
     claude)
       track CLAUDE.md
       { echo "$GEN_MD"; echo; cat AGENTS.md; } > "$OUT/CLAUDE.md"
+      om="$(model_for claude "$ORCH")"
       for wf in .agents/workflows/*.md; do
         name="$(fm_get "$wf" name)"; dest=".claude/commands/$name.md"; track "$dest"
-        { echo "---"; echo "description: $(fm_get "$wf" description)"; echo "---"; echo "$GEN_MD"; echo
-          echo "Follow the workflow in \`$wf\` exactly."; echo; echo "Request: \$ARGUMENTS"; } > "$OUT/$dest"
+        { echo "---"; echo "description: $(fm_get "$wf" description)"
+          if [ -n "$om" ]; then echo "model: $om"; fi
+          echo "---"; echo "$GEN_MD"; echo
+          echo "You are the orchestrator: follow \`$ORCH\`. Run the workflow in \`$wf\` exactly."
+          echo; echo "Request: \$ARGUMENTS"; } > "$OUT/$dest"
       done
-      for f in .agents/roles/*.md .agents/subtasks/*.md; do
-        [ -f "$f" ] || continue
-        name="$(fm_get "$f" name)"; model="$(model_for "$f")"; dest=".claude/agents/$name.md"; track "$dest"
+      for f in $(agent_files); do
+        name="$(fm_get "$f" name)"; model="$(model_for claude "$f")"; effort="$(effort_for "$f")"
+        turns="$(fm_get "$f" max_turns)"; dest=".claude/agents/$name.md"; track "$dest"
         { echo "---"; echo "name: $name"; echo "description: $(fm_get "$f" description)"
           if [ -n "$model" ]; then echo "model: $model"; fi
+          if [ -n "$effort" ]; then echo "effort: $effort"; fi
+          if [ -n "$turns" ]; then echo "maxTurns: $turns"; fi
           echo "---"; echo "$GEN_MD"; body "$f"; } > "$OUT/$dest"
+      done
+      ;;
+    codex)
+      for f in $(agent_files); do
+        name="$(fm_get "$f" name)"; model="$(model_for codex "$f")"; effort="$(effort_for "$f")"
+        if body "$f" | grep -qF "$TQ"; then echo "sync: $f contains $TQ and cannot be written as TOML" >&2; exit 1; fi
+        dest=".codex/agents/$name.toml"; track "$dest"
+        { echo "$GEN_HASH"; echo "name = \"$(toml_str "$name")\""
+          echo "description = \"$(toml_str "$(fm_get "$f" description)")\""
+          if [ -n "$model" ]; then echo "model = \"$(toml_str "$model")\""; fi
+          if [ -n "$effort" ]; then echo "model_reasoning_effort = \"$(toml_str "$effort")\""; fi
+          echo "developer_instructions = $TQ"; body "$f"; echo "$TQ"; } > "$OUT/$dest"
+      done
+      ;;
+    antigravity)
+      for f in "$ORCH" $(agent_files); do
+        name="$(fm_get "$f" name)"; model="$(model_for antigravity "$f")"; dest=".agents/agents/$name.md"; track "$dest"
+        if [ "$f" = "$ORCH" ]; then main=true; sub=false; else main=false; sub=true; fi
+        { echo "---"; echo "name: $name"; echo "description: $(fm_get "$f" description)"
+          if [ -n "$model" ]; then echo "model: $model"; fi
+          echo "mainAgent: $main"; echo "subagent: $sub"; echo "---"; echo "$GEN_MD"; body "$f"; } > "$OUT/$dest"
       done
       ;;
     cursor)
@@ -2010,7 +2142,7 @@ write_file .github/pull_request_template.md <<'__FILE__'
 
 ## Context
 Workflow: implement
-Story spec: <!-- link, or "none" for lite -->
+Story spec: <!-- link, or "none" for a bug fix without a spec -->
 Workflow choice: <!-- "explicit" or "auto — <one-line reason>" -->
 
 ## Business rules and decisions
@@ -2027,11 +2159,11 @@ Workflow choice: <!-- "explicit" or "auto — <one-line reason>" -->
 Reuse: <!-- where you searched; what you reused, or why nothing fit -->
 Dependency: <!-- "name — reason", or "none" -->
 
+## Agent flow
+<!-- Rounds used, send-backs (who → whom, why), Refactorer decision. Full log: .agents/runs/ -->
+
 ## Risks and affected modules
 <!-- -->
-
-## Lite criteria (lite only)
-<!-- Confirm each criterion, or add "Lite justification: …" if the escalation gate flagged something. -->
 
 ## Gate report
 <!-- Paste .gates/report.md (CI attaches it automatically when configured). -->
@@ -2107,10 +2239,12 @@ if [ ! -f .cursorignore ] || ! grep -qxF 'docs/framework/FRAMEWORK.md' .cursorig
   echo "  update  .cursorignore (docs/framework/FRAMEWORK.md)"
 fi
 
-if [ ! -f .gitignore ] || ! grep -qxF '.gates/' .gitignore; then
-  printf '.gates/\n' >> .gitignore
-  echo "  update  .gitignore (.gates/)"
-fi
+for ig in .gates/ .agents/runs/; do
+  if [ ! -f .gitignore ] || ! grep -qxF "$ig" .gitignore; then
+    printf '%s\n' "$ig" >> .gitignore
+    echo "  update  .gitignore ($ig)"
+  fi
+done
 
 for f in scripts/gates/checks/*.sh; do chmod +x "$f"; done
 
