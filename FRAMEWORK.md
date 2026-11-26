@@ -1,0 +1,1022 @@
+# AI-Assisted Implementation Framework
+
+> **TL;DR** — A portable repository template that lets AI agents do most implementation work without line-by-line human review, while preventing them from inventing business or architectural decisions. Humans approve *what* to build (story specs, rules, decisions); agents build it through four explicit workflows and four roles; deterministic scripts decide whether the result is good enough to merge; an AI reviewer and a short human review close the loop. The guiding rule: **the best code is code that did not need to be written.**
+
+| | |
+|---|---|
+| Status | Design v1.2 — settled decisions plus clearly marked proposals |
+| Last updated | 2026-11-26 |
+| Companion | `bootstrap.sh` creates the repository skeleton described here |
+| Distribution | Published in the public framework repository **and** copied into every project at `docs/framework/FRAMEWORK.md`. Agents read the short `docs/framework/SUMMARY.md` instead and open this file only when a human asks (§8.4) |
+
+---
+
+## Contents
+
+1. [Purpose and scope](#1-purpose-and-scope)
+2. [How to use](#2-how-to-use)
+3. [Core principles](#3-core-principles)
+4. [Methodological foundations](#4-methodological-foundations)
+5. [Macro view](#5-macro-view)
+6. [Living documentation](#6-living-documentation)
+7. [Repository structure](#7-repository-structure)
+8. [Agent configuration](#8-agent-configuration)
+9. [Roles](#9-roles)
+10. [Workflows](#10-workflows)
+11. [Decisions, discrepancies and pending items](#11-decisions-discrepancies-and-pending-items)
+12. [Clean code rules and tiers](#12-clean-code-rules-and-tiers)
+13. [Observability](#13-observability)
+14. [Quality gates](#14-quality-gates)
+15. [Tests, acceptance and traceability](#15-tests-acceptance-and-traceability)
+16. [Human review](#16-human-review)
+17. [Decision log](#17-decision-log)
+18. [Trade-offs we accept](#18-trade-offs-we-accept)
+19. [Known limitations](#19-known-limitations)
+20. [Open questions and deferred work](#20-open-questions-and-deferred-work)
+21. [Influences: what we took and what we rejected](#21-influences-what-we-took-and-what-we-rejected)
+22. [Glossary](#22-glossary)
+
+---
+
+## 1. Purpose and scope
+
+### Goal
+
+Create a **portable repository template** for new projects that:
+
+- Works with different AI agents and IDEs (Claude Code, Cursor, Copilot, Codex, Gemini CLI, Pi and others).
+- Lives entirely in Git: versioned Markdown, configuration and scripts. No external service is required.
+- Starts from an empty repository with reusable documentation, workflows and quality gates.
+- Lets AI handle most implementation work **without line-by-line human review**.
+- Prevents AI from **inventing business rules or architectural decisions**.
+
+### In scope (current)
+
+- Implementation of features, improvements and user stories (`/implement`, `/implement-lite`).
+- Planning and documentation (`/plan`).
+- Bug fixing (`/bug-fix`).
+- Bootstrap of the framework into an existing codebase **or a brand-new project with no code and no language chosen yet** (`bootstrap.sh` + the `bootstrap` agent workflow). For brand-new projects, bootstrap ends with a **walking skeleton**: the smallest runnable app per area that passes every gate, with no business features.
+- Observability (logs, metrics, tracing) for all running code, through a tech-agnostic project interface (§13).
+
+### Out of scope (for now)
+
+- Generating application *features* during bootstrap. Bootstrap stops at the walking skeleton.
+- Language-specific tool choices (each project picks them during bootstrap; see §14).
+- Metrics such as velocity or complexity points (rejected for now; see §21).
+
+---
+
+## 2. How to use
+
+### 2.1 First-time setup
+
+```bash
+# In an empty or existing repository
+bash bootstrap.sh --name "My Project"            # creates the skeleton (never overwrites)
+bash bootstrap.sh --name "My Project" --ci github # also writes the GitHub Actions wrapper
+bash bootstrap.sh --framework-url https://github.com/<owner>/<repo>   # public link used in the docs
+bash bootstrap.sh --update-framework-docs         # refresh docs/framework/ only, after a framework release
+```
+
+Then open your agent and run the bootstrap workflow:
+
+```
+Follow .agents/workflows/bootstrap.md
+```
+
+The agent's **first question is whether the project is brand-new** (no code yet) or has existing code (it proposes an answer based on what it sees in the folder).
+
+- **Brand-new:** interview about the product → choose language, framework and hosting per area (the agent proposes options with trade-offs when you have no preference) → choose observability tooling → build the walking skeleton.
+- **Existing code:** map the codebase → interview only for what the code cannot answer → detect current observability tooling and choose the target.
+
+Both paths then fill `ARCHITECTURE.md` and the first domain docs, pick deterministic tools for every gate, wire them into `scripts/gates/stack.conf`, generate tool adapters, run the gates and turn on strict mode.
+
+### 2.2 Daily use
+
+| You want to… | Run | Result |
+|---|---|---|
+| Think, research, decide, document | `/plan <idea>` | Story spec, decision records, diagrams. **No code.** Approved specs wait in `docs/stories/backlog/` |
+| Build a planned story | `/implement ST-012` (or `/implement` to pick from the backlog) | Tests → code → gates → AI review → PR with human summary |
+| Make a small, low-risk change | `/implement-lite <change>` | Test-first change, cheap gates, diff-only review |
+| Fix a defect | `/bug-fix <symptom>` | Root cause → failing regression test → fix → all gates |
+| Not sure | Just describe the change | The agent picks lite or full using the criteria in §10.3 and states its choice in one line |
+
+### 2.3 Commands you (or CI) run
+
+```bash
+scripts/gates/run                                  # all gates for the default workflow
+scripts/gates/run --workflow implement-lite        # gate set for a workflow
+scripts/gates/run --scope all                      # whole repo instead of changed files
+scripts/gates/run --pr-body pr.md                  # include PR-body checks (Reuse:, Dependency:, DEC-)
+scripts/gates/run --workflow auto                  # read "Workflow: <name>" from the PR body (CI uses this)
+scripts/gates/run --only doc-refs                  # a single gate
+scripts/gates/run --list                           # gates in the selected workflow
+scripts/agents/sync                                # regenerate CLAUDE.md, .cursor/rules, …
+scripts/agents/sync --check                        # fail if generated files are stale or hand-edited
+```
+
+Environment variables: `PR_BODY_FILE` (same as `--pr-body`), `GATES_BASE` (base ref to diff against; CI sets it to the PR target), `PERF_ENV` (enables the performance gate). The report is written to `.gates/report.md` with logs in `.gates/logs/` (gitignored).
+
+### 2.4 What the script does vs. what the agent does
+
+| `bootstrap.sh` (deterministic) | Bootstrap workflow (agent, judgment) |
+|---|---|
+| Creates folders, templates, `AGENTS.md`, `.agents/` files, gate scripts, `sync`, PR template, CI wrapper | Asks whether the project is brand-new; interviews the human; maps existing code |
+| Copies this document to `docs/framework/FRAMEWORK.md`, writes `docs/framework/SUMMARY.md`, and adds read guards (§8.4) | Brand-new: chooses the stack with the human and builds the walking skeleton |
+| Reports whether source code was detected (hint for the brand-new question) | Fills `ARCHITECTURE.md` and domain docs (no invented rules) |
+| Generates tool adapters; adds `.gates/` to `.gitignore`; `git init` if needed | Chooses observability tooling; creates the observability module |
+| Never overwrites existing files (`--force` to override) | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, runs gates, turns on strict mode |
+
+### 2.5 What the human reviews
+
+Only the PR summary (§16): business rules touched, decisions made, pending items, risks, tests changed, gate report. Not every line of code.
+
+---
+
+## 3. Core principles
+
+Each principle has a short reason. Rules derived from these live in §12.
+
+1. **Code is implemented behavior; documentation is rules, intentions and decisions.**
+   *Why:* the two drift when they repeat each other. Docs say *why* and *what must hold*; code says *how*.
+
+2. **Documentation is concise — never so short it loses important information, never so long it becomes a burden.**
+   *Why:* long docs are not read by humans and waste agent context. Enforced by size budgets (§6.4).
+
+3. **When code and docs disagree, the agent never decides alone which one is wrong.**
+   It records the discrepancy with evidence and surfaces it for review before merge (§11.3).
+   *Why:* either side might hold the intended business rule; guessing silently corrupts one of them.
+
+4. **Ask before, not during.** Before implementation, the agent asks about business rules, architecture, edge cases and acceptance criteria. Once the definition is approved, the workflow does not keep interrupting the human.
+   *Why:* interruptions are expensive; ambiguity is cheapest to resolve up front.
+
+5. **Decide from evidence, never invent.** After approval, gaps are resolved by the Planner in *decide mode*, which inspects code, tests, domain docs, architecture, related stories and decisions, and chooses the safest, most reversible option. If evidence is insufficient to create a business rule, the gap becomes a **pending item that blocks automatic merge**.
+
+6. **CI is mandatory for merge.** Human review focuses on rules, decisions, affected areas, risks and pending items.
+
+7. **The best code is code that did not need to be written.** Prefer simple, small, safe, justified solutions. No framework, library or pattern without a concrete need.
+   *Mechanisms:* reuse search before writing (repo, stdlib, existing deps) recorded as `Reuse:` in the PR; written reason for every new dependency (`Dependency:`); reviewer rejects speculative abstraction; diff size shown in the summary.
+
+8. **Deterministic over non-deterministic.** If a script or tool can check something, a script checks it. AI is used for work that needs judgment: writing specs, tests and code, and **code review** (which is 100% AI).
+   *Why:* scripts give the same answer every time, cost no tokens, and cannot be talked out of a result.
+
+9. **Same code standard everywhere; lighter process where safe.** `/implement-lite` runs a shorter process, not a lower standard.
+
+10. **Always green.** Work starts from a green baseline. A red gate found mid-task is fixed or logged as a pending item — never ignored. Dismissive phrases such as "pre-existing", "unrelated to this change", "not introduced by me" or "out of scope" are not acceptable reasons to ignore a red gate.
+
+11. **Everything that runs is observable.** Every entry point and every call to the outside world produces logs, metrics and traces, through a project-owned interface that does not depend on a vendor (§13).
+   *Why:* agents and humans debug from telemetry; code without it cannot be operated or diagnosed, and a vendor lock-in in every file makes switching tools a rewrite.
+
+12. **Token economy is a design constraint.** Small files, unique names, short agent rules, TL;DRs and isolated sub-tasks exist partly because agent context is finite and attention degrades well before the limit.
+
+---
+
+## 4. Methodological foundations
+
+### DDD — domain language and boundaries, not ceremony
+
+DDD guides **domain language, business rules and context boundaries** when the problem justifies it. It does not force aggregates, entities, repositories or other tactical patterns onto every task. The glossary in the domain docs is the shared vocabulary for code, tests, specs and conversation.
+
+### BDD — concrete examples humans can read
+
+Requirements become **concrete examples and acceptance criteria** in plain language, written as *Given / When / Then* inside story specs. Each criterion has an ID (`ST-012-AC3`). We **do not use Cucumber or executable `.feature` files** (decision D-20; trade-off in §18).
+
+### TDD — tests genuinely drive and validate
+
+Write tests for the expected behavior, confirm they fail **for the intended reason**, implement until they pass, then simplify. Agents need not follow human TDD keystroke by keystroke, but tests must actually guide and validate the solution — not be written after the fact to match the code. In `/implement` a separate role (Tester) writes the tests to reduce bias.
+
+### Design patterns — tools, not requirements
+
+Factory, Observer, Mediator, Adapter, Strategy and others are options for concrete problems. The implementer must justify a pattern by **the problem it solves and the cost it avoids**. A simple solution wins when it is sufficient.
+
+### Clean code for agents
+
+Uncle Bob's *Clean Code* re-weighted for an agent reader (after Akita, 2026): small units fit in one read; unique names are the agent's navigation API; explicit types remove guessing; comments carry *why* and provenance; duplication is dangerous because agents update one copy and miss others. Balanced with Ousterhout's *deep modules*: small functions inside, narrow interfaces at module boundaries. Full rules in §12.
+
+---
+
+## 5. Macro view
+
+```mermaid
+flowchart TB
+  subgraph F[Foundations — shared]
+    F1[Principles<br/>less code wins]
+    F2[Methods<br/>DDD · BDD · TDD]
+    F3[Clean code<br/>rules by tier]
+    F4[Agent config<br/>AGENTS.md + models]
+  end
+  subgraph D[Living docs — shared]
+    D1[ARCHITECTURE.md<br/>Mermaid maps]
+    D2[Domain<br/>TL;DR + detail]
+    D3[Decisions<br/>with evidence]
+    D4[Story specs<br/>temporary]
+  end
+  subgraph W[Workflows]
+    W1["/plan"]
+    W2["/implement"]
+    W3["/implement-lite"]
+    W4["/bug-fix"]
+  end
+  subgraph R[Roles]
+    R1[Planner]
+    R2[Tester]
+    R3[Builder]
+    R4[Reviewer]
+  end
+  subgraph G[Gates — scripts, one entry point]
+    G1[Basics<br/>build · unit]
+    G2[Behavior<br/>acceptance · trace]
+    G3[Quality<br/>mutation · CRAP · DRY]
+    G4[Security<br/>SAST · secrets · deps]
+  end
+  H[Human review → merge]
+  F --> D --> W --> R --> G --> H
+```
+
+**How the layers relate**
+
+- **Foundations** decide *how code is written*. Mechanical rules become gates; judgment rules go to the AI reviewer.
+- **Living docs** decide *what gets built*. Story specs reference domain rules, affected modules and decisions.
+- **Workflows** take a request to a PR. All four share docs, rules and gates; they differ in which roles run, in what order, and how deep.
+- **Roles** are four agent personas reused across workflows.
+- **Gates** are deterministic scripts behind one entry point. CI is a thin wrapper.
+- **Human review** reads a short summary, not the diff.
+
+---
+
+## 6. Living documentation
+
+### 6.1 What exists and what each holds
+
+| Doc | Location | Holds | Lifetime |
+|---|---|---|---|
+| Architecture map | `ARCHITECTURE.md` | Structure, system diagram, components, data stores (names only), integrations, security, dev/test environment | Permanent, updated with code |
+| Domain docs | `docs/domain/<context>.md` | Business rules with IDs, invariants, glossary, examples | Permanent |
+| Decision records | `docs/decisions/DEC-NNN-slug.md` | One decision: context, options, choice, evidence, impact, validation | Permanent; superseded, never rewritten |
+| Story specs | `docs/stories/` (active), `docs/stories/backlog/` (approved, not started), `docs/stories/archive/` (done) | One planned change: problem, scope, criteria, examples, rules, modules, observability, decisions, status | **Temporary** — archived after implementation |
+| Engineering rules | `docs/engineering/` | Code rules with tiers, exceptions | Permanent |
+| Agent rules | `AGENTS.md` | Short imperative rules for agents | Permanent |
+| Framework design | `docs/framework/FRAMEWORK.md` | This full document — for humans; agents open it only on request | Refreshed on framework releases |
+| Framework summary | `docs/framework/SUMMARY.md` | Principles, workflows, roles, gate sets, decision log and glossary — what agents read | Refreshed on framework releases |
+
+### 6.2 Two views in every doc
+
+Every living doc has two parts:
+
+- **`## TL;DR` — for humans.** At most 5 lines of plain language. It *summarizes*; it never adds a rule.
+- **`## Detail` — for agents (and curious humans).** Structured, still plain language: rules with IDs (`PAY-R3: refunds never exceed the original charge`), invariants, code paths, Mermaid diagrams. **The detail section is authoritative.**
+
+*Why:* nontechnical readers get the gist in seconds; agents get precise, greppable, structured content. *Risk:* the two parts drift — mitigated by the doc-drift check (§14.5).
+
+### 6.3 Story spec lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> proposed: /plan drafts
+  proposed --> approved: human approves, moved to backlog/
+  approved --> in_progress: /implement starts, moved out of backlog/
+  in_progress --> implemented: gates green + review done
+  in_progress --> pending: blocking pending item
+  pending --> in_progress: human resolves
+  implemented --> archived: lasting rules promoted to domain docs
+  archived --> [*]
+```
+
+- Status lives in the spec's frontmatter, and **the folder must match the status**:
+
+  | Folder | Allowed status |
+  |---|---|
+  | `docs/stories/backlog/` | `approved` only — planned and approved, not started |
+  | `docs/stories/` | `proposed`, `in_progress`, `pending`, `implemented` |
+  | `docs/stories/archive/` | `implemented` / `archived` (history; not checked) |
+
+  A script checks this, so "what is ready to build" is always just the contents of `backlog/`.
+- **Per-story workflow state** (current step, next role, loop round) lives in the spec itself, not in a global state file — a single global file conflicts as soon as two branches run in parallel.
+- Behavior statements are tagged **`ADDED` / `MODIFIED` / `REMOVED`** to distinguish desired behavior from current behavior.
+- After implementation, any lasting rule moves into the relevant domain doc and the spec moves to `docs/stories/archive/`. *Why:* otherwise `docs/stories/` becomes a pile of half-current documents.
+
+### 6.4 Size budgets (enforced by script)
+
+| Doc | Budget (lines) |
+|---|---|
+| TL;DR section | ≤ 5 non-empty lines |
+| Story spec | ≤ 150 |
+| Decision record | ≤ 80 |
+| Domain doc | ≤ 200 |
+| `ARCHITECTURE.md` | ≤ 300 |
+| `AGENTS.md` | ≤ 200 |
+
+**Tolerance:** every line budget accepts up to **10% over** (`budget_tolerance_pct`) as a warning; beyond that the gate fails. The TL;DR limit has no tolerance. Exceeding a budget is a signal to split (one context per domain doc, one decision per record), not to squeeze more in. Values live in `.agents/config.md`.
+
+### 6.5 Diagrams are text
+
+All diagrams are **Mermaid** inside Markdown: `flowchart` for context and modules, `sequenceDiagram` for flows, `stateDiagram-v2` for lifecycles, `erDiagram` for data. *Why:* agents read and edit them like code, Git diffs them, GitHub/GitLab render them, and a script can validate syntax (`mmdc`). This is the text ↔ diagram round trip.
+
+### 6.6 `ARCHITECTURE.md` format
+
+Based on the architecture.md template (written for agents), trimmed:
+
+1. TL;DR
+2. Project structure (annotated tree)
+3. System diagram (Mermaid, C4-level-1 style)
+4. Modules and boundaries (name, responsibility, owns, depends on)
+5. Data stores (type, purpose, key tables/collections — names only, no schemas)
+6. External integrations (service, purpose, method)
+7. Security (authn, authz, secrets, sensitive data)
+8. Observability (backends for logs/metrics/traces, observability module, conventions, dashboards and alerts)
+9. Development and testing (setup command, test commands, gate command)
+10. Deployment (brief)
+
+Moved elsewhere: glossary → domain docs; project identification → README; roadmap → `/plan` outputs.
+
+---
+
+## 7. Repository structure
+
+```
+AGENTS.md                         # ≤200 lines, single source of agent rules
+ARCHITECTURE.md                   # architecture map, Mermaid
+README.md
+docs/
+  framework/
+    FRAMEWORK.md                  # this document (humans; agents only on request)
+    SUMMARY.md                    # what agents read
+  domain/
+    README.md                     # index of contexts + glossary pointer
+    _template.md
+  decisions/
+    _template.md
+  stories/
+    _template.md
+    ST-NNN-slug.md                # active: proposed, in_progress, pending, implemented
+    backlog/                      # approved, not started
+    archive/                      # implemented, history
+  engineering/
+    code-rules.md                 # rules, tiers, enforcers, rationale
+    exceptions.md                 # waivers with reason and review date
+frontend/                         # separate area, own tests by module
+backend/                          # separate area, own tests by module
+scripts/
+  gates/
+    run                           # single entry point
+    lib.sh
+    stack.conf                    # stack-specific gate commands (filled at bootstrap)
+    checks/*.sh                   # framework checks (docs, refs, trace, diff rules…)
+  agents/
+    sync                          # generates tool adapters from AGENTS.md + .agents/
+.agents/
+  config.md                       # frontmatter: models, thresholds, paths, regexes
+  workflows/  bootstrap.md plan.md implement.md implement-lite.md bug-fix.md
+  roles/      planner.md tester.md builder.md reviewer.md
+  skills/     load-context.md interview.md reuse-check.md tdd-loop.md record-decision.md draw-diagram.md
+  subtasks/   doc-drift-check.md
+.github/
+  pull_request_template.md        # human summary structure
+  workflows/ci.yml                # optional thin wrapper (--ci github)
+.claude/settings.json             # read guard: asks before an agent reads FRAMEWORK.md
+.cursorignore                     # read guard for Cursor
+# generated by scripts/agents/sync — never edit by hand:
+CLAUDE.md  .claude/commands/  .claude/agents/  .cursor/rules/  .github/copilot-instructions.md
+```
+
+**Front-end and back-end are separate areas** sharing the same domain docs, architecture, workflows and gates. Tests are organized **by module** inside each area so a change to `payments` runs `payments` regression. Each area also has an **observability module** (path chosen at bootstrap, e.g. `backend/src/observability/`), the only place allowed to import telemetry vendor SDKs (§13).
+
+**Where the framework lives.** The complete design (this document) and `bootstrap.sh` are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,000 lines, agents read `docs/framework/SUMMARY.md` (principles, workflows, roles, gate sets, the full decision log and the glossary, ~170 lines) and are kept out of the full file by default (§8.4).
+
+---
+
+## 8. Agent configuration
+
+### 8.1 One source, generated adapters
+
+`AGENTS.md` and `.agents/` are the only hand-edited agent files. `scripts/agents/sync` generates each tool's format (`CLAUDE.md`, `.claude/commands/*.md`, `.claude/agents/*.md`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`). Tools that read `AGENTS.md` natively need nothing generated. A gate (`agents-sync`) fails if generated files are stale or were edited by hand.
+*Why:* portability without copies drifting apart.
+
+### 8.2 `AGENTS.md` content rule
+
+Only rules that **tools cannot check**, written as short imperatives: workflow pointers, "never" rules, code, tests, observability and docs rules. Budget: 200 lines (+10% tolerance). *Why:* agents re-read it every turn; a rule a linter already enforces is wasted tokens. The budget was raised from 100 to 200 lines to make room for observability rules without dropping anything important.
+
+### 8.3 Frontmatter for variables, including models
+
+Every role, skill, subtask and workflow file carries YAML frontmatter:
+
+```yaml
+---
+name: doc-drift-check
+kind: subtask            # role | skill | subtask | workflow
+tier: small              # small | medium | large
+model:                   # optional exact model id; overrides the tier
+inputs: [changed-doc, related-diff]
+output: unsupported-statements
+---
+```
+
+`.agents/config.md` maps tiers to exact model ids (`model_small`, `model_medium`, `model_large`) and holds thresholds, budgets, paths and regexes. Change a model in one line; any file may pin its own with `model:`. The frontmatter is **our** convention; `sync` translates it per tool, and tools that cannot pin a model fall back to their default.
+
+### 8.4 Keeping agents out of the full framework document
+
+Reading `docs/framework/FRAMEWORK.md` costs thousands of tokens and is rarely needed. Three layers keep agents on the summary:
+
+| Layer | Tools | Effect |
+|---|---|---|
+| `AGENTS.md` rule: read `SUMMARY.md`; never open `FRAMEWORK.md` unless a human asks; if asked for one detail, read only that section | All agents | Instruction (non-deterministic) |
+| `.claude/settings.json` → `permissions.ask: ["Read(./docs/framework/FRAMEWORK.md)"]` | Claude Code | The agent must get approval before reading it |
+| `.cursorignore` entry | Cursor | Hard block: hidden from indexing and the agent. Remove the line temporarily if you want Cursor to read it |
+
+Tools without an ignore mechanism rely on the `AGENTS.md` rule. Terminal commands can bypass tool-level guards; the rule still applies to them.
+
+---
+
+## 9. Roles
+
+Seven roles from the first design (specifier, unit test author, implementer, hardener, behavior QA, code reviewer, decision agent) were merged into four once gates became scripts.
+
+| Role | Absorbs | Default tier | May change | Must not change |
+|---|---|---|---|---|
+| **Planner** | Specifier, decision agent, root-cause analyst | large | Docs, diagrams, story specs, decision records | Production code, tests |
+| **Tester** | Unit test author, behavior QA, hardener's test work | medium | Tests, test fixtures, fakes | Production code; existing test assertions without a `DEC-` |
+| **Builder** | Implementer, hardener's refactoring | medium | Production code; story spec status/state section | Tests' assertions; business rules |
+| **Reviewer** | Code reviewer | large (fresh context) | PR summary, review report | Code, tests, docs |
+
+**Key properties**
+
+- **Tester ≠ Builder** keeps the independence that motivated a separate test author: the author of the code does not write its tests.
+- The Tester writes tests **before** code from criteria (black-box), then adds tests to **kill surviving mutants** reported by the mutation tool. Its later work is driven by tool output, not opinion — which ends the "pedantic hardener" problem.
+- The Builder refactors **only when a gate threshold fails** (CRAP, duplication, size), never for taste.
+- The Reviewer always runs in a **fresh context** and delegates the doc-drift check to a small-model subtask so the large model's context is not polluted.
+- **Observability duties:** the Planner fills the story spec's Observability section; the Tester asserts telemetry for entry points using the fake telemetry adapter; the Builder emits telemetry only through the observability module; the Reviewer flags entry points or outbound calls without telemetry (§13).
+
+---
+
+## 10. Workflows
+
+### 10.1 Summary
+
+| Workflow | Roles, in order | Gates | Story spec |
+|---|---|---|---|
+| `/plan` | Planner (+ Reviewer optional) | Doc checks + observability | Writes it; approved specs go to `backlog/` |
+| `/implement` | Tester → Builder ⇄ gates → Reviewer | All, expensive ones selected by impact | Required: taken from `backlog/` (runs the `/plan` interview first if missing) |
+| `/implement-lite` | Builder (test first) → Reviewer (diff only) | Basics + security + diff rules | None; 1–3 criteria in the PR |
+| `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer | All | Optional; bug report in PR |
+
+The workflows are **distinct**, not one workflow with steps removed. They share docs, criteria format, rules and gates.
+
+### 10.2 Steps
+
+**`/plan`** — read more, act less
+1. Load context (skill `load-context`).
+2. Interview, grounded in docs: ask only what docs and code cannot answer (skill `interview`).
+3. Research reuse options (skill `reuse-check`).
+4. Write or update the story spec: problem, scope/non-scope, criteria with IDs and Given/When/Then examples, rules referenced, affected modules, **observability (logs, metrics, traces, alerts)**, risks, validation strategy.
+5. Record decisions with evidence (skill `record-decision`); draw diagrams (skill `draw-diagram`).
+6. Run doc gates. Status → `proposed`. Human approves → status `approved` and the spec moves to `docs/stories/backlog/`.
+
+**`/implement`**
+1. Preflight: baseline gates green, or log discovered defects as pending items.
+2. Take the story spec from `docs/stories/backlog/` (no ID given: list the backlog and ask which). Move it to `docs/stories/` and set `in_progress`. If no spec exists or it has a relevant gap: run `/plan` steps 1–4 first.
+3. Impact: `scripts/gates/run` computes changed modules from the diff; this selects module regression and expensive gates.
+4. **Tester** writes acceptance and unit tests named with criterion IDs; confirms they fail for the intended reason.
+5. **Builder** writes the simplest code that passes (reuse first); commits at the first green milestone.
+6. **Loop:** run gates → Tester kills surviving mutants / Builder fixes P0–P1 findings. Stop when no P0/P1 remains or after `loop_max_rounds` (proposed 3); leftovers become pending items.
+7. Promote lasting rules to domain docs; update `ARCHITECTURE.md` if structure changed.
+8. **Reviewer** (fresh context) reviews; doc-drift subtask runs; PR summary written.
+9. Status → `implemented` (or `pending`).
+
+**`/implement-lite`** — minimal tokens
+1. Confirm lite criteria (§10.3). If any fails, switch to `/implement` and say so.
+2. Read only the docs the change touches. Short interview **only** if something is unclear.
+3. Write 1–3 criteria into the PR body. Write the test first, then the code (single context).
+4. Run the lite gate set (includes the lite-escalation diff check).
+5. Reviewer sees only the diff and the PR body.
+
+**`/bug-fix`** — understand the system like `/implement`
+1. Preflight.
+2. **Planner** reproduces, reads logs/traces/architecture, finds root cause. Checks whether the docs or the code was wrong; if unclear, records a discrepancy (§11.3) instead of choosing.
+3. **Tester** writes a regression test that fails for the bug's reason (scenario-level if behavioral, unit-level if internal).
+4. **Builder** applies the minimal fix. If telemetry could not show this bug, add the missing log, metric or span as part of the fix.
+5. Run **all** gates (mutation incremental on changed code; perf only if a comparable environment exists).
+6. Reviewer; PR summary includes root cause and why the fix is minimal.
+
+### 10.3 Automatic selection when no workflow is named
+
+The agent chooses `/implement-lite` **only if all** hold:
+
+- One module touched.
+- No new business rule.
+- No schema or API contract change.
+- No new dependency.
+- Nothing under sensitive paths (auth, payments, data deletion… — configured as `sensitive_regex`).
+
+Otherwise `/implement`. It states its choice in one line; the human can override. Requests that describe a defect go to `/bug-fix`; requests to think or document go to `/plan`.
+
+**Safety net:** the `lite-escalation` gate re-checks these criteria against the actual diff (modules touched, sensitive paths, schema files, manifests). A wrong guess fails the gate with a request to re-run as `/implement` or justify in the PR.
+
+### 10.4 Bootstrap workflow (one time)
+
+The first question is **"Is this project brand-new (no code yet), or is there existing code?"** The agent proposes the answer from what it sees (`bootstrap.sh` prints whether source code was detected) and the human confirms.
+
+```mermaid
+flowchart TD
+  Q{Brand-new?} -->|yes| A1[Product interview]
+  A1 --> A2[Choose stack per area<br/>agent proposes options]
+  A2 --> A3[Choose observability tooling]
+  A3 --> A4[Walking skeleton<br/>per area]
+  Q -->|no| B1[Map existing code]
+  B1 --> B2[Interview the gaps]
+  B2 --> B3[Detect current telemetry<br/>choose target]
+  A4 --> C[Fill ARCHITECTURE.md + domain docs]
+  B3 --> C
+  C --> D[Choose gate tools, fill stack.conf]
+  D --> E[CI setup, sync, gates green, strict on]
+```
+
+**Brand-new path**
+
+1. **Product interview:** purpose, users, core journeys, bounded contexts, non-functional needs (scale, latency, availability, personal data, compliance), team skills, hosting and budget constraints.
+2. **Stack per area:** ask for preferences (language, framework, database, hosting). If there are none, propose 2–3 options with trade-offs. Selection criteria, in order: fits the needs; mainstream and boring; **mature deterministic tooling for every gate** (a language without usable mutation or CRAP tooling weakens the framework); least code to write. Record as a decision. Confirm the areas (add or remove `frontend`/`backend`).
+3. **Observability tooling:** where logs, metrics and traces go, or "OpenTelemetry now, backend later". Record as a decision.
+4. **Walking skeleton:** per area, the official minimal project setup, one health/hello entry point that goes end to end through the observability module (log, metric, span), one unit test, one acceptance test. **No business features.**
+
+**Existing-code path**
+
+1. Map structure, languages, modules, tests, CI and current telemetry.
+2. Interview only for what the code cannot answer.
+3. Choose the target observability tooling. If existing code lacks telemetry, **do not retrofit it during bootstrap**: create the observability module and an approved backlog story for the retrofit.
+
+**Both paths** then fill the docs, choose and configure tools for every gate (recorded as a decision), add CI language setup, run `sync`, get the gates green and set `gates_strict: true`.
+
+### 10.5 Shared skills (six)
+
+| Skill | Purpose |
+|---|---|
+| `load-context` | Read the minimum: TL;DRs first, then the detail of affected contexts/modules |
+| `interview` | Ask only what docs and code cannot answer; one question at a time; record answers in the spec |
+| `reuse-check` | Search repo, stdlib, existing deps before writing; output the `Reuse:` line |
+| `tdd-loop` | Red (fails for the right reason) → green → simplify |
+| `record-decision` | Write a `DEC-` record with options, evidence, reversibility, validation |
+| `draw-diagram` | Mermaid conventions per diagram type |
+
+Plus one subtask: `doc-drift-check` (small model).
+
+---
+
+## 11. Decisions, discrepancies and pending items
+
+### 11.1 Decision records
+
+`docs/decisions/DEC-NNN-slug.md` with: TL;DR, context, options considered, choice, **evidence** (code paths, tests, docs, prior decisions), reversibility, impact, validation method, who decided (`human` | `agent`). Decisions are superseded by new records, never edited away.
+
+### 11.2 Agent-made decisions
+
+When a gap appears after approval, the Planner in decide mode consults existing sources and picks the **safest, most reversible** option. Every agent decision is listed in the PR summary. If no option is supported by evidence and a *new business rule* would be needed, it becomes a **pending item**.
+
+### 11.3 Code–doc discrepancies
+
+When code and docs disagree: record it (in the story spec or PR) with evidence from both sides, do not "fix" either silently, and list it as a pending item for review. Deterministic help: provenance comments (`// why: DEC-014`) and rule IDs make mismatches greppable, and the `doc-refs` gate fails on broken references.
+
+### 11.4 Pending items
+
+A pending item is anything that needs a human: unsupported business rule, unresolved discrepancy, gate finding left after the loop limit, discovered defect that could not be fixed. **Any open pending item blocks automatic merge.** They appear at the top of the PR summary.
+
+---
+
+## 12. Clean code rules and tiers
+
+### 12.1 Tiers
+
+| Tier | Meaning | Waived by |
+|---|---|---|
+| **P0 — never** | Integrity and safety; blocks merge | A human, recorded as a decision |
+| **P1 — fix before merge** | Breaks framework guarantees or agent-workability | An entry in `docs/engineering/exceptions.md` |
+| **P2 — fix or record** | Real cost, not urgent | Reviewer notes it; follow-up acceptable |
+| **P3 — advisory** | Good practice | Never blocks; reviewer mentions at most 3 |
+
+The Builder ⇄ gates loop stops when **no P0/P1** remains or after `loop_max_rounds`.
+
+### 12.2 Rules
+
+Thresholds marked *(proposed)* are defaults awaiting confirmation; all live in `.agents/config.md` and the stack's linter configs.
+
+**Safety and integrity**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| Build, type check and existing tests pass | P0 | Script |
+| No secrets in code, config or history | P0 | Secret scanner |
+| No secrets/PII in error messages or logs | P0 | Reviewer (+ log-redaction helper by convention) |
+| Existing test assertions changed only with a linked decision (`DEC-`) | P0 | Script detects removed/changed lines in existing test files; reviewer judges |
+| No skipped/disabled tests without a reason | P0 | Script |
+| Module dependency rules respected | P1 | Dependency tool |
+
+**Less code**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| Reuse search done before writing (`Reuse:` line) | P1 | Script (line present) + reviewer (quality) |
+| New dependency has a written reason (`Dependency:` line) | P1 | Script on manifest changes |
+| No pattern/abstraction without a concrete need | P1 | Reviewer |
+| Inject/wrap only at I/O boundaries or volatile deps | P2 | Reviewer |
+| No dead or commented-out code | P1 | Linter |
+| Diff size reported | P3 | Script |
+
+**Size and shape**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| File ≤ 300 lines warn / ≤ 500 max *(proposed)* | P2 / P1 | Script |
+| Function ≤ 20 lines warn / ≤ 40 max *(proposed)* | P2 / P1 | Linter |
+| Max 2 nesting levels inside a function | P1 | Linter |
+| CRAP below threshold | P1 | Tool |
+| ≤ 3 parameters | P2 | Linter |
+| Small functions inside, narrow interfaces at module boundaries | P2 | Reviewer |
+
+**Naming and types**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| Strict types; no `any`; no untyped public functions | P1 | Type checker |
+| No banned generic names (`data`, `handler`, `Manager`, `Service`, `utils`, …) | P1 | Linter with configurable list |
+| Names reveal side effects | P2 | Reviewer |
+| Domain terms match the glossary | P2 | Reviewer |
+| Grep-unique names (aim < 5 hits) | P3 | Reviewer |
+
+**Duplication**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| No duplicated *knowledge* (rules, constants, validations) | P1 | Reviewer |
+| Duplicated blocks above threshold | P1 | Tool |
+| Two similar blocks are fine; extract on the third | P3 | Reviewer |
+
+**Comments**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| `DEC-` / `ST-` / rule-ID references resolve | P1 | Script |
+| Existing comments not removed | P2 | Reviewer (script support possible later) |
+| Comments say WHY, not WHAT | P2 | Reviewer |
+| Non-obvious code links to its origin | P2 | Reviewer |
+| Public functions: docstring with intent + one example | P2 | Linter (presence) + reviewer |
+
+**Errors, logs, defensive code**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| Error messages: bad value, expected shape, fix hint | P2 | Reviewer |
+| Throw errors; no sentinel returns | P2 | Reviewer |
+| Structured logs (named fields); no raw prints in server code | P2 | Linter |
+| Retry/timeout/fallback only where the story spec asks | P2 | Reviewer |
+
+**Tests**
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| One headless command per check | P1 | Template + CI |
+| Tests assert observable outcomes via public interfaces | P1 | Mutation + reviewer |
+| Mutation score on changed code above threshold | P1 | Tool |
+| Bug fixes include a regression test | P1 | Script + reviewer |
+| Fakes for external I/O are named classes | P3 | Reviewer |
+
+**Formatting:** language-default formatter, auto-applied (P1, script). Never discussed in review.
+
+**Observability:** rules and tiers are in §13.4.
+
+### 12.3 How tiers shape behavior
+
+- The AI reviewer reports **P0–P2 only, plus at most 3 P3**, and never comments on what a tool checks.
+- Inline suppressions must cite an exception ID (`EX-NNN`); exceptions have a review date and a script warns when it expires.
+- Lite uses the same rules; its reviewer simply sees only the diff.
+
+---
+
+## 13. Observability
+
+### 13.1 Rule
+
+**Every running piece of code is observable through logs, metrics and traces**, and the code never depends on a telemetry vendor directly.
+
+"Every piece of code" is interpreted as **every entry point and every call to the outside world**, not every function. Instrumenting pure internal functions adds noise and code without adding diagnostic value, which would contradict "less code".
+
+| Must be instrumented | Examples |
+|---|---|
+| Entry points | HTTP/RPC handlers, scheduled jobs, queue consumers, CLI commands, UI user journeys and errors |
+| Outbound calls | HTTP clients, databases, caches, queues, third-party SDKs, file storage |
+| Business decisions | Where a domain rule changes an outcome (log with the rule ID) |
+| Errors | Every caught-and-handled or propagated error at a boundary |
+
+### 13.2 Tech-agnostic by design
+
+```mermaid
+flowchart LR
+  code[Application code] --> port[Observability module<br/>project-owned interface]
+  port --> adapter[Adapter chosen at bootstrap]
+  adapter --> backends[Logs · metrics · traces backends]
+  port -. tests .-> fake[Fake telemetry<br/>in memory]
+```
+
+- Each area has an **observability module** (e.g. `backend/src/observability/`) exposing a small project-owned interface: structured log, counter/histogram, span. This is one of the "wrap at the boundary" cases allowed by D-33.
+- **Only that module may import vendor SDKs.** A gate enforces it using `observability_vendor_regex` (e.g. `@opentelemetry/|dd-trace|pino|prom-client|structlog`).
+- Recommended default adapter: **OpenTelemetry**, because it is the vendor-neutral standard and lets the backend be chosen or changed later. The backend (Grafana stack, Datadog, Honeycomb, cloud-native, etc.) is a bootstrap decision.
+- A **fake telemetry adapter** (in memory) lets tests assert that an entry point logged, counted and traced what it should — turning observability into something deterministic tests can check.
+
+### 13.3 Conventions
+
+**Logs** — structured, one event per line, named fields:
+- Required fields: `timestamp`, `level`, `event` (stable name, e.g. `refund.rejected`), `message`, `service`, `environment`, `trace_id`, `span_id`.
+- Levels: `error` (needs action), `warn` (degraded but handled), `info` (business and lifecycle events), `debug` (off in production).
+- Business decisions log the rule ID (`rule: PAY-R1`).
+- Never secrets or personal data; use the module's redaction helper.
+
+**Metrics**
+- **RED for every entry point:** rate (requests), errors, duration (histogram).
+- Outbound calls: duration and errors per dependency.
+- Business metrics named in the story spec (e.g. `refunds_issued_total`).
+- Naming: `<domain>_<thing>_<unit>` (`payments_refund_duration_seconds`).
+- **Bounded label cardinality:** no user IDs, emails, raw URLs or free text as labels.
+
+**Traces**
+- Every entry point starts or continues a trace; context propagates across services (W3C `traceparent`).
+- Every outbound call is a child span.
+- Span names use domain terms (`payments.refund`), not technical noise.
+- No personal data in span attributes.
+
+**Front-end:** unhandled errors, key user journeys (as spans or events) and failed API calls, correlated to back-end traces where possible.
+
+### 13.4 Rules and enforcement
+
+| Rule | Tier | Enforced by |
+|---|---|---|
+| No secrets/PII in logs, metric labels or span attributes | P0 | Reviewer (+ redaction helper) |
+| Vendor telemetry SDKs imported only inside the observability module | P1 | `observability` gate |
+| Observability module exists in each configured area | P1 | `observability` gate |
+| Story specs (approved and later) have a filled Observability section | P1 | `observability` gate |
+| Every entry point: start/end/error logs, RED metrics, a span | P1 | Tester (fake telemetry tests) + reviewer |
+| Every outbound call: a span, duration and error metrics, error log | P1 | Reviewer |
+| Business metrics named in the spec are emitted and tested | P1 | Tester + reviewer |
+| Bounded metric label cardinality | P1 | Reviewer |
+| Log field and naming conventions | P2 | Reviewer (fake telemetry tests where useful) |
+| Bug fix: add the signal that would have shown the bug | P2 | Reviewer |
+
+### 13.5 Where it is recorded
+
+- `ARCHITECTURE.md` → **Observability** section: backends, standard, module paths, conventions, where dashboards and alerts live.
+- Story spec → **Observability** section: logs, metrics, traces and alerts the change adds, or `none — <reason>` for each.
+- `.agents/config.md` → `observability_modules`, `observability_vendor_regex`.
+- Decision record → the tooling choice made at bootstrap.
+
+---
+
+## 14. Quality gates
+
+### 14.1 Principles
+
+- **Deterministic tools only**, with fixed configuration, explicit pass criteria and a report.
+- **One entry point:** `scripts/gates/run`. The same command runs locally, inside agent sessions and in CI.
+- **CI-agnostic:** CI (GitHub Actions initially) is a thin wrapper — checkout, setup, run. Switching CI rewrites only the wrapper.
+- **Impact-selected:** changed files and modules are exported to every gate (`CHANGED_FILES`, `CHANGED_MODULES`) so expensive tools run incrementally.
+
+### 14.2 Gate catalogue
+
+| Group | Gate | Kind | Notes |
+|---|---|---|---|
+| Basics | format, lint, typecheck, build, unit | Stack command | Every workflow except `/plan` |
+| Behavior | acceptance | Stack command | Plain tests named with criterion IDs |
+| Behavior | traceability | Framework script | Only when a story spec is `in_progress`/`implemented` |
+| Quality | coverage | Stack command | A signal, not proof |
+| Quality | mutation | Stack command | Incremental on changed code; full run nightly |
+| Quality | CRAP | Stack command | Complexity × lack of coverage |
+| Quality | duplication | Stack command | Blocks above threshold |
+| Architecture | module dependency rules | Stack command | e.g. dependency-cruiser for JS/TS |
+| Security | SAST, secrets, dependency audit | Stack command | e.g. CodeQL/Semgrep, Gitleaks, ecosystem audit |
+| Performance | perf | Stack command | Only when `PERF_ENV` names a comparable environment with a baseline |
+| Framework | docs-structure, docs-size, doc-refs, mermaid | Script | Every workflow. docs-structure also checks that story status matches its folder (`backlog/` = approved) |
+| Framework | file-size, test-edits, skipped-tests | Script | Diff/code rules |
+| Framework | pr-lines (`Reuse:`, `Dependency:`) | Script | When a PR body is provided |
+| Framework | lite-escalation | Script | `/implement-lite` only |
+| Framework | regression-test | Script | `/bug-fix` only |
+| Framework | observability | Script | Every workflow: module exists, vendor SDKs only inside it, specs have a filled Observability section |
+| Framework | agents-sync | Script | Generated adapters up to date |
+
+### 14.3 Gate sets per workflow
+
+| Workflow | Gates |
+|---|---|
+| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync |
+| `/implement-lite` | basics, security, file-size, test-edits, skipped-tests, pr-lines, lite-escalation, observability, docs, agents-sync |
+| `/implement` | everything except lite-escalation and regression-test |
+| `/bug-fix` | everything except lite-escalation, plus regression-test |
+
+### 14.4 Unconfigured gates and strict mode
+
+Stack commands live in `scripts/gates/stack.conf` and are empty after bootstrap. An empty command reports **NOT CONFIGURED**: a warning while `gates_strict: false`, a failure once the bootstrap workflow sets `gates_strict: true`. The same applies to an unconfigured `observability_modules` setting. *Why:* a fresh scaffold must not pretend to be checked.
+
+### 14.5 Doc drift (the one AI check besides review)
+
+- **Script part (deterministic):** referenced `DEC-`/`ST-`/rule IDs exist; code paths mentioned in docs exist; TL;DR present and within budget.
+- **Semantic part (small model, isolated):** input is only the changed doc (+ related diff); output is a fixed list of statements not supported by the detail section or code, or `none`. It runs as a subtask so the main reviewer only sees the short result. It is **advisory**: findings go into the review summary and do not fail the build.
+
+### 14.6 Tools referenced (choose per stack at bootstrap)
+
+SonarQube (quality, coverage, duplication, new-code focus), Stryker (incremental mutation for JS/TS), Playwright (UI journeys), k6 (performance with thresholds), dependency-cruiser (module rules for JS/TS), CodeQL (security), Gitleaks (secrets), and Uncle Bob's mutation, CRAP and DRY tooling (stronger support for Go, Java and Clojure).
+
+---
+
+## 15. Tests, acceptance and traceability
+
+- **Tests are organized by module** inside each area; a change runs the affected modules' regression.
+- **Existing tests are behavior guardians.** They are not changed to make CI pass. An intentional rule change may update them only with a linked decision, highlighted in the summary. Deterministically: in an existing test file, *added* lines are fine; *removed or changed* lines require a `DEC-` reference in the PR body or commits.
+- **Acceptance without Cucumber:** criteria are Given/When/Then examples in the story spec; the Tester writes ordinary acceptance tests whose name or tag contains the criterion ID (`ST-012-AC3`).
+- **Traceability gate:** for every story spec in `in_progress` or `implemented`, each criterion ID must appear in at least one test file. Lite has no story spec, so no traceability.
+- **Regression tests for bugs:** `/bug-fix` must add a test; the reviewer checks it fails without the fix.
+- **Telemetry is tested:** using the fake telemetry adapter, tests for entry points assert the expected logs, metrics and spans; business metrics named in the spec are asserted too.
+- **F.I.R.S.T.:** fast, independent, repeatable, self-validating, timely. No silent skips.
+
+---
+
+## 16. Human review
+
+The PR template (`.github/pull_request_template.md`) defines the summary. In order:
+
+1. **TL;DR** (≤ 5 lines)
+2. **Pending items** — block automatic merge if any
+3. Workflow used (and why, if auto-selected) · story spec link
+4. **Business rules** added/changed (rule IDs) and **decisions** (`DEC-`, human or agent)
+5. Code–doc discrepancies found
+6. Tests changed (existing assertions) with decision links
+7. `Reuse:` and `Dependency:` lines
+8. Observability added (logs, metrics, spans, alerts) · risks and affected modules · diff size
+9. Gate report (generated) and doc-drift findings
+
+---
+
+## 17. Decision log
+
+| ID | Decision | Why |
+|---|---|---|
+| D-01 | Portable template: Markdown, config and scripts in Git; agent/IDE-agnostic | Reuse across projects and tools without lock-in |
+| D-02 | Code = behavior; docs = rules, intentions, decisions | Avoid duplication and drift |
+| D-03 | Code–doc discrepancies are recorded and surfaced, never silently resolved | Either side may hold the intended rule |
+| D-04 | Interview before implementation; no repeated interruptions after approval | Resolve ambiguity when cheapest |
+| D-05 | Agent decisions from evidence; unsupported new rules become merge-blocking pending items | Prevent invented business rules |
+| D-06 | CI mandatory; human reviews rules, decisions, risks, pending items | Human attention where it matters |
+| D-07 | "Best code is code not written" with concrete mechanisms (reuse line, dependency line, reviewer) | Keep principle enforceable, not a slogan |
+| D-08 | Four distinct workflows: `/plan`, `/implement`, `/implement-lite`, `/bug-fix` | Different jobs need different depth; planning separated from building |
+| D-09 | Explicit command; automatic choice when unspecified, verified by the lite-escalation gate | Cheap guess, deterministic safety net |
+| D-10 | Lite = small changes not needing impact review (e.g. a new button); minimal tokens | Token economy for low-risk work |
+| D-11 | Four roles (Planner, Tester, Builder, Reviewer) replacing seven | Fewer contexts; gates replaced judgment roles |
+| D-12 | Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
+| D-13 | "Chunk" renamed **story spec** | Clearer; avoids confusion with RAG chunking |
+| D-14 | Story specs are temporary; lasting rules promoted to domain docs; specs archived | Prevent doc pile-up |
+| D-15 | Per-story workflow state lives in the spec, not a global state file | Avoid merge conflicts across branches |
+| D-16 | `ADDED` / `MODIFIED` / `REMOVED` tags on behavior in specs | Distinguish desired vs current behavior |
+| D-17 | Every living doc has TL;DR (human) + Detail (agent, authoritative) | Serve both audiences concisely |
+| D-18 | Size budgets for docs, enforced by script | "Concise" needs a number to be enforceable |
+| D-19 | `ARCHITECTURE.md` based on architecture.md, trimmed | Agent-oriented, proven sections |
+| D-20 | No Cucumber / executable feature files; Given/When/Then in specs, plain acceptance tests with criterion IDs | Avoid glue layer, step sprawl and hollow steps; see §18 |
+| D-21 | Mermaid for all diagrams; syntax validated | Text ↔ diagram, diffable, renderable, checkable |
+| D-22 | Deterministic tools preferred; AI only for code review (plus advisory doc drift) | Repeatable, cheap, cannot be argued with |
+| D-23 | Gates behind one entry point; CI thin wrapper; GitHub Actions initially | CI-agnostic |
+| D-24 | Bug fixes run all gates (incremental mutation, perf only with comparable env) | Tokens are not the cost; wall-clock and env stability are |
+| D-25 | Traceability only when a story spec exists | Lite stays cheap |
+| D-26 | Doc drift: script + small-model isolated subtask, advisory | Keep large-model context clean |
+| D-27 | Model selection via frontmatter; tiers mapped in `.agents/config.md` | Exact control, one-line upgrades |
+| D-28 | `AGENTS.md` single source; adapters generated; sync check gate | Portability without drift |
+| D-29 | Clean code rules adopted from Akita/BigPowers, tiered P0–P3, each with an enforcer | Mechanical → gate; judgment → reviewer |
+| D-30 | Loop stops at no P0/P1 or N rounds; leftovers become pending items | Objective stop; no endless style loops |
+| D-31 | Reviewer reports P0–P2 + ≤ 3 P3; never what tools check | Short, non-pedantic review |
+| D-32 | Small functions inside, deep modules at boundaries | Reconcile Akita and Ousterhout |
+| D-33 | Inject/wrap only at I/O or volatile boundaries | Reconcile DI advice with "less code" |
+| D-34 | DRY applies to knowledge; rule of three for similar code | Avoid premature abstraction |
+| D-35 | Comments carry WHY and provenance links (`DEC-`, `ST-`, rule IDs) | Bridge code and docs; greppable drift detection |
+| D-36 | Errors include value, expected shape, fix hint — never secrets/PII | Agent debugging without leaking data |
+| D-37 | Always green; discovered defects fixed or logged; dismissive phrases banned | Red gates are never ignored |
+| D-38 | Test-to-pass edits forbidden; additions allowed; removed/changed lines need `DEC-` | Tests guard behavior |
+| D-39 | Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
+| D-40 | Front-end and back-end separate areas sharing domain, architecture, workflows and gates | Clear ownership, one foundation |
+| D-41 | `docs/stories/backlog/` holds approved, not-started specs; a script checks folder ↔ status | "What is ready to build" is visible at a glance |
+| D-42 | Doc budgets get 10% tolerance (warn), fail beyond; TL;DR has none | Avoid failing on a few lines while keeping docs short |
+| D-43 | `AGENTS.md` budget raised from 100 to 200 lines | Room for observability rules; still small enough to re-read every turn |
+| D-44 | *(Superseded by D-50)* Full framework doc lives in a public repo; projects get only a summary | Essentials in every project without copying the full design |
+| D-45 | Observability (logs, metrics, traces) mandatory for every entry point and outbound call, via a project-owned module; vendor SDKs only inside it | Operable, debuggable code; no vendor lock-in; telemetry testable with a fake |
+| D-46 | OpenTelemetry as the recommended default adapter; backend chosen at bootstrap | Vendor-neutral standard |
+| D-47 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
+| D-48 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
+| D-49 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
+| D-50 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; agents read `SUMMARY.md` and open the full doc only on request, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens |
+
+---
+
+## 18. Trade-offs we accept
+
+| We chose | We gain | We give up |
+|---|---|---|
+| No Cucumber | No step-definition glue, no hollow/duplicate steps, simpler debugging, no runner dependency per language | Docs-as-tests guarantee: a test named `ST-012-AC3` could check something other than the criterion text. Partly covered by reviewer and doc-drift check |
+| Deterministic gates over AI checks | Repeatable, cheap, objective | Some judgment-only qualities (naming, design) are checked only by AI review |
+| Four roles instead of seven | Fewer contexts, fewer tokens, simpler handoffs | Tester covers both black-box QA and mutant-killing, so QA is slightly less independent of internals in later rounds |
+| Lite with auto-selection | Low cost for small changes | Wrong guesses are possible; caught after the fact by the escalation gate |
+| Temporary story specs | Docs stay current and short | History lives in the archive and Git, not in active docs |
+| Size budgets | Docs stay readable | Occasionally forces splitting a doc that "wants" to be longer |
+| Hard function limit at 40 (target 20) | Avoids fragmented code from a hard 20 | Some functions sit between 20 and 40 |
+| Advisory doc drift | Large-model context stays clean, build not blocked by non-determinism | Drift can merge if reviewer and human miss the note |
+| Full gates on bug fixes | Maximum safety | Longer wall-clock time |
+| No global state file | No merge conflicts | No single place to see all in-flight work (use story statuses and folders) |
+| Project-owned observability module | Vendor freedom, testable telemetry, one place to change | A thin layer of wrapper code; some vendor-specific features need explicit exposure |
+| Telemetry on entry points and outbound calls only | Useful signals without noise | Internal logic failures are visible only through their boundary effects |
+| Full doc in every project, agents on the summary | Rationale always at hand for humans; low token cost for agents | Two framework files per project; the summary can lag the full doc (both record the version and refresh together) |
+| Cursor read guard is a hard block | No accidental token burn in Cursor | Cursor cannot read the full doc even when asked, until the `.cursorignore` line is removed |
+| 10% budget tolerance | Fewer pointless failures | Docs can sit slightly over budget indefinitely (they warn) |
+
+---
+
+## 19. Known limitations
+
+- **Stack commands are empty until bootstrap.** The framework is stack-neutral; quality depends on the tools chosen per language.
+- **Mutation and CRAP tooling varies by language.** Some ecosystems lack mature tools; the gate then stays NOT CONFIGURED and must be waived explicitly.
+- **Performance tests need a comparable environment and baseline.** Without one, results are noise; the gate runs only when `PERF_ENV` is set.
+- **AI review is non-deterministic.** Two runs can differ. The tier rules and fixed output format reduce, not remove, variance.
+- **Agent-tool support for frontmatter models differs.** Some tools cannot pin a model; `sync` falls back to defaults.
+- **Diff-based checks need Git and a base branch.** Outside Git, scope falls back to the whole repo and diff checks are skipped with a warning.
+- **The lite criteria "no new business rule" cannot be checked by script.** The escalation gate checks the measurable proxies (modules, sensitive paths, schemas, manifests).
+- **Comment-removal detection is not automated yet** (reviewer only).
+- **Role and workflow prompts are v0.** They encode the design but have not been tuned against real projects.
+- **Diff checks compare against the merge base.** A test file created on the current branch counts as new, so editing it freely is allowed; only tests that exist on the base branch are protected.
+- **`sensitive_regex` also matches test files** under sensitive folders (e.g. `tests/payments/`), so a lite change touching those tests escalates. This is intentional but can feel strict.
+- **Lite escalation can be overridden** with a `Lite justification:` line in the PR body. The gate then warns instead of failing and the human judges.
+- **Rule-ID detection is pattern-based** (`[A-Z]{2,6}-R<n>`). An unrelated token with that shape in code or docs would be reported as a broken reference.
+- **The observability gate cannot prove every entry point is instrumented.** It checks the module, vendor imports and specs; full coverage relies on fake-telemetry tests and the reviewer.
+- **Read guards are best-effort.** Only Claude Code (ask rule) and Cursor (hard block) have tool-level guards; other tools follow the `AGENTS.md` rule, and terminal commands bypass tool guards everywhere.
+- **The framework summary is embedded in `bootstrap.sh`.** When this document changes, the summary in the script must be updated too (a generator script is a candidate improvement).
+- **The brand-new path depends on each ecosystem's generators** (e.g. official project creators); their output changes over time, so the walking skeleton is built by the agent, not templated by the script.
+- **Tested on Linux with GNU tools.** Scripts avoid bash 4 features and GNU-only options so they should run on macOS's bash 3.2 and BSD tools, but that has not been tested yet.
+
+---
+
+## 20. Open questions and deferred work
+
+| Item | State |
+|---|---|
+| Confirm thresholds: files 300/500, functions 20/40, loop rounds 3 | Proposed |
+| Writing style for nontechnical readers (e.g. a light controlled-English rule) | Open |
+| Language-specific tool choices | Done per project at bootstrap |
+| Application scaffolding (new app from scratch) | Partly done: bootstrap brand-new path ends at a walking skeleton; feature scaffolding stays out of scope |
+| Public repository URL for the full framework | Open: pass with `--framework-url` until set as the default |
+| Script to regenerate the embedded summary from this document | Candidate |
+| Exact command syntax per IDE beyond what `sync` generates | Deferred |
+| Metrics (cycle time, complexity points) | Rejected for now; revisit if velocity data is wanted |
+| Automated detection of removed comments | Deferred |
+| Tuning role prompts on real projects | Next |
+
+---
+
+## 21. Influences: what we took and what we rejected
+
+**Akita — *Clean Code for AI Agents* (2026).** Took: small functions/files, SRP, unique greppable names, explicit types, comments with WHY and provenance, DRY as refactor safety, headless tests with one command, predictable structure, DI at boundaries, shallow nesting, errors with context, default formatters, short imperative agent files, structured logging, explicit list of defensive categories. Adapted: DI/wrapping limited to boundaries; "every function gets a test" replaced by testing through public interfaces.
+
+**BigPowers (Pi package, baseline).** Took: the lifecycle shape (discover/elaborate/plan → `/plan`, build-epic → `/implement`, quick-fix → `/implement-lite`, fix-bug → `/bug-fix`), research-first, grill-with-docs, verify commands per criterion, traceability gate, always-green preflight, discovered-defect handling and banned dismissive phrases, risk tiers for rules, delta tags, fresh-context reviewer, contract validation idea, single source with generated adapters, resumable handoff (moved per story). Rejected: 80-skill catalog (we have 4 workflows + 4 roles + 6 skills), opaque 94% audit score, BCP sizing and cycle-time metrics, global `state.yaml`, catalog freeze/tombstones, dashboards, semver-per-feature lifecycle, ban on AI attribution (team choice).
+
+**Uncle Bob — interview and SwarmForge.** Took: specialized agents, acceptance pipeline, mutation testing, CRAP, DRY tooling, QA as a distinct concern, role prompts that state what each role may change and verify.
+
+**Matt Pocock — Grill Me.** Took: rigorous interviewing before building (as the `interview` skill, grounded in docs).
+
+**Lucas Montano — RFCs, Grill Me, quality gates.** Took: decision records before building, interview discipline, gates as merge criteria.
+
+**architecture.md.** Took: agent-oriented `ARCHITECTURE.md` sections. Changed: Mermaid instead of ASCII; trimmed sections.
+
+**Ousterhout — *A Philosophy of Software Design*.** Took: deep modules and narrow interfaces as the counterweight to small functions.
+
+**Observability practice.** Took: OpenTelemetry as the vendor-neutral standard, the RED method (rate, errors, duration) for entry points, W3C trace-context propagation, structured logging with correlation IDs.
+
+**Walking skeleton (Cockburn; Freeman & Pryce, *Growing Object-Oriented Software, Guided by Tests*).** Took: build the thinnest end-to-end slice first, with tests and deployment wired, before any feature.
+
+**DDD / BDD / TDD (Fowler, Cucumber docs).** Took the intent; rejected mandatory ceremony and executable Gherkin.
+
+---
+
+## 22. Glossary
+
+| Term | Meaning |
+|---|---|
+| Story spec | Short, temporary spec for one planned change (`ST-NNN`) |
+| Criterion ID | Acceptance criterion identifier, `ST-NNN-ACn` |
+| Rule ID | Business rule identifier in domain docs, e.g. `PAY-R3` |
+| Decision record | `DEC-NNN` file with options, evidence and choice |
+| Pending item | Anything needing a human; blocks automatic merge |
+| Discrepancy | Code and docs disagree; recorded, never silently resolved |
+| Gate | Deterministic check with fixed config, pass criteria and report |
+| Stack command | A gate whose command depends on the language/tooling (`stack.conf`) |
+| Framework check | A stack-neutral gate script shipped with the template |
+| Tier (rules) | P0–P3 severity of a rule violation |
+| Tier (models) | small / medium / large model class mapped to exact ids |
+| Lite escalation | Gate that verifies a lite change really met the lite criteria |
+| Doc drift | TL;DR or docs no longer supported by detail or code |
+| Adapter | Tool-specific agent file generated from `AGENTS.md` / `.agents/` |
+| Strict mode | `gates_strict: true`; unconfigured gates fail |
+| Backlog | `docs/stories/backlog/`: approved story specs not yet started |
+| Budget tolerance | Percentage over a doc's line budget that only warns (default 10%) |
+| Framework summary | `docs/framework/SUMMARY.md`: the short version of this document that agents read |
+| Read guard | Tool setting that keeps agents out of a file (`.claude/settings.json` ask rule, `.cursorignore`) |
+| Observability module | Project-owned telemetry interface per area; the only code allowed to import vendor SDKs |
+| Fake telemetry | In-memory adapter used by tests to assert logs, metrics and spans |
+| RED metrics | Rate, errors, duration — required for every entry point |
+| Walking skeleton | Smallest runnable app per area that passes every gate, with no features |
+| Brand-new path | Bootstrap branch for projects with no code and no stack chosen yet |
