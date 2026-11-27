@@ -4,12 +4,12 @@ A portable repository template that lets AI agents do most of the implementation
 
 Humans approve *what* gets built. An orchestrator runs explicit workflows in which five roles work as **separate agents**. Deterministic scripts decide whether the result can merge. An AI reviewer and a short human review close the loop.
 
-> **The best code is code that did not need to be written.**
+> **The best code is no code at all.**
 
 - Works with any agent or IDE that reads Markdown: one `AGENTS.md` source, with generated files for Claude Code, Codex, Cursor, GitHub Copilot and (opt-in) Antigravity.
 - Native sub-agents where the tool has them (Claude Code, Codex, Antigravity). No LangChain or extra runtime.
 - Everything lives in Git: Markdown, config and shell scripts. No service to run.
-- Starts a project from zero (even before you've picked a language) or plugs into an existing codebase.
+- Plug and play for **brand-new projects**: copy the template from [ai-framework-template](https://github.com/phlogan/ai-framework-template), and the agent takes you from zero (even before you've picked a language) to a walking skeleton with every gate wired. Existing codebases are not supported yet.
 
 ---
 
@@ -19,7 +19,7 @@ Humans approve *what* gets built. An orchestrator runs explicit workflows in whi
 flowchart TB
   F[Foundations<br/>principles · clean code rules · agent config] --> D
   D[Living docs<br/>architecture · domain rules · decisions · story specs] --> W
-  W[Workflows<br/>/plan · /implement · /bug-fix<br/>run by an orchestrator] --> R
+  W[Workflows<br/>/plan · /implement · /bug-fix · /security-audit<br/>run by an orchestrator] --> R
   R[Roles as separate agents<br/>Planner · Tester · Builder · Refactorer · Reviewer] --> G
   G[Gates<br/>deterministic scripts, one entry point] --> H
   H[Human review<br/>rules, decisions, risks, pending items]
@@ -39,49 +39,34 @@ flowchart TB
 
 ## Quick start
 
-**Requirements:** bash 3.2+, git, and standard POSIX tools (`sed`, `awk`, `grep`). Optional: `mmdc` (Mermaid CLI) to validate diagrams.
+The template lives in its own repository: **https://github.com/phlogan/ai-framework-template**. This repository holds the design document.
+
+**Requirements:** bash 3.2+, git, and standard POSIX tools (`sed`, `awk`, `grep`). Optional: `mmdc` (Mermaid CLI) to validate diagrams; Node.js to run `/security-audit` validators.
 
 ```bash
-# 1. Get the repository (bootstrap.sh needs FRAMEWORK.md next to it)
-git clone https://github.com/<owner>/<repo>.git ai-framework
+# 1. Copy the template into a new folder (hidden files included) and make it a repository
+git clone https://github.com/phlogan/ai-framework-template.git
+cp -R ai-framework-template/ai-framework-template my-project
+cd my-project && git init -b main
 
-# 2. Scaffold a project (new or existing folder)
-bash ai-framework/bootstrap.sh \
-  --dir my-project \
-  --name "My Project" \
-  --ci github \
-  --framework-url https://github.com/<owner>/<repo>
+# …or fetch only the template files
+npx degit phlogan/ai-framework-template/ai-framework-template my-project
 ```
 
 ```text
-# 3. Open your agent inside my-project and say:
+# 2. Open your agent inside my-project and say (Claude Code: /bootstrap):
 Follow .agents/workflows/bootstrap.md
 ```
 
-The agent starts by asking **"Is this a brand-new project, or is there existing code?"**
+The bootstrap workflow runs once:
 
-| Brand-new | Existing code |
-|---|---|
-| Product interview | Maps the codebase |
-| Helps you pick language, framework and hosting per area (proposes options if you have no preference) | Asks only what the code can't answer |
-| Picks observability tooling | Detects current logging/metrics/tracing and picks a target |
-| Builds a **walking skeleton**: the smallest runnable app per area that passes every gate | Logs missing telemetry as a backlog story instead of retrofitting it during setup |
+1. Checks the folder has no application code, asks for the project name and fills the `{{PROJECT_NAME}}` placeholder.
+2. Product interview.
+3. Helps you pick language, framework and hosting per area (proposes options if you have no preference) and the observability tooling.
+4. Builds a **walking skeleton**: the smallest runnable app per area that passes every gate.
+5. Fills in `ARCHITECTURE.md` and the domain docs, chooses deterministic tools for every gate, wires CI, and switches on strict mode.
 
-Both paths then fill in `ARCHITECTURE.md` and the domain docs, choose deterministic tools for every gate, wire CI, and switch on strict mode.
-
-### `bootstrap.sh` options
-
-| Option | Purpose |
-|---|---|
-| `--name NAME` | Project name used in the generated files |
-| `--dir PATH` | Target folder (default: current folder) |
-| `--areas "frontend backend"` | Separate code areas (default: `frontend backend`) |
-| `--ci github\|none` | Also write a thin GitHub Actions wrapper |
-| `--framework-url URL` | Link to this repository, used in the project docs |
-| `--force` | Overwrite existing files (by default nothing is overwritten) |
-| `--update-framework-docs` | Refresh only `docs/framework/` after a framework release |
-
-Re-running the script is safe: it skips every file that already exists.
+> **Brand-new projects only.** Adding the framework to an existing codebase is not supported yet (see [FRAMEWORK.md](FRAMEWORK.md) §20).
 
 ---
 
@@ -92,6 +77,7 @@ Re-running the script is safe: it skips every file that already exists.
 | Think, research, decide, document | `/plan <idea>` |
 | Build an approved story | `/implement ST-012` (or `/implement` to pick from the backlog) |
 | Fix a defect | `/bug-fix <symptom>` |
+| Run a deep security review or audit (pre-release, high-risk changes, periodic) | `/security-audit` |
 | Not sure | Describe the request; the agent picks the workflow and tells you why |
 
 ```bash
@@ -118,14 +104,14 @@ Every role ends with the same **handoff report** (status, what, why, files, comm
 
 ---
 
-## What gets created
+## What's in the template
 
 ```text
 AGENTS.md                    # agent rules (single source)
 ARCHITECTURE.md              # architecture map with Mermaid diagrams
 docs/
   framework/
-    FRAMEWORK.md             # full design, for humans (agents are kept out)
+    FRAMEWORK.md             # copy of the full design, for humans (agents are kept out)
   domain/                    # business rules (with IDs) and glossary, per context
   decisions/                 # decision records, with evidence
   stories/                   # active story specs
@@ -138,11 +124,14 @@ scripts/
 .agents/
   config.md                  # models, thresholds, budgets, paths (frontmatter)
   orchestrator.md            # how workflows run; orchestrator model settings
-  workflows/                 # plan, implement, bug-fix, bootstrap
+  workflows/                 # plan, implement, bug-fix, bootstrap, security-audit
   roles/                     # planner, tester, builder, refactorer, reviewer
-  skills/                    # six shared procedures
+  skills/                    # six shared procedures + vendored Cloudflare security-audit/
   subtasks/                  # doc-drift check (small model)
 .github/pull_request_template.md
+.github/workflows/ci.yml     # thin CI wrapper around scripts/gates/run
+frontend/  backend/          # default areas (the bootstrap workflow adjusts them)
+# generated by scripts/agents/sync: CLAUDE.md, .claude/, .codex/, .cursor/rules/, .github/copilot-instructions.md
 ```
 
 **Token economy:** the full design (about 1,100 lines) is copied into every project for humans, but agents don't need it: their rules are in `AGENTS.md` and their procedures in `.agents/`. An `AGENTS.md` rule keeps them out of it, Claude Code asks your permission before reading it, and Cursor's `.cursorignore` hides it entirely.
@@ -169,7 +158,7 @@ scripts/
 | Security | static analysis, secret detection, dependency audit |
 | Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, pending items, observability, adapter sync |
 
-The framework checks ship as portable shell scripts. Stack-specific commands (your linter, test runner, mutation tool…) go in `scripts/gates/stack.conf` during bootstrap. Until they're filled in, those gates warn instead of passing silently.
+The framework checks ship as portable shell scripts. Stack-specific commands (your linter, test runner, mutation tool…) go in `scripts/gates/stack.conf` during bootstrap; the template ships it empty. Until they're filled in, those gates warn instead of passing silently.
 
 CI just calls `scripts/gates/run`, so switching CI providers means rewriting only a thin wrapper.
 
@@ -193,18 +182,19 @@ After editing `AGENTS.md` or anything in `.agents/`, run `scripts/agents/sync`. 
 ## Updating a project to a new framework version
 
 ```bash
-bash ai-framework/bootstrap.sh --dir my-project --update-framework-docs
+cp ai-framework/FRAMEWORK.md my-project/docs/framework/FRAMEWORK.md
 ```
 
-This rewrites `docs/framework/FRAMEWORK.md` only. Nothing else in the project is touched.
+Only the design document is refreshed. Changes to agent files or gate scripts in a new release are listed in its notes; apply the ones you want by hand.
 
 ---
 
 ## Status and known limitations
 
-Version **1.4.0**. The design is settled; the agent prompts are a first draft.
+Version **1.5.0**. The design is settled; the agent prompts are a first draft.
 
 - Role and workflow prompts haven't been tuned on real projects yet.
+- Brand-new projects only: there is no supported path yet for existing codebases.
 - Stack-specific gates are empty until the bootstrap workflow fills them, and mutation/CRAP tooling quality varies by language.
 - Scripts avoid bash 4 and GNU-only features but have only been tested on Linux, not macOS.
 - Orchestration follows the workflow instructions rather than a programmed state machine; the round limit, spec state and gates catch deviations. The same roles can later be driven by a script or SDK if fully deterministic control flow is needed.
@@ -218,21 +208,23 @@ The full list, with trade-offs and open questions, is in [FRAMEWORK.md](FRAMEWOR
 
 ## Repository contents
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
+| [ai-framework-template](https://github.com/phlogan/ai-framework-template) (separate repository) | The template: copy it to start a new project |
 | [`FRAMEWORK.md`](FRAMEWORK.md) | Full design: every principle, decision (with rationale), trade-off and limitation |
-| [`bootstrap.sh`](bootstrap.sh) | Scaffolds the framework into a project and copies `FRAMEWORK.md` into it |
 | `README.md` | This file |
 
-### Maintainer note
+### Maintainer notes
 
-On each release, bump the version in `bootstrap.sh` (`VERSION`), `FRAMEWORK.md` (Status) and this README together.
+- The template is maintained in [ai-framework-template](https://github.com/phlogan/ai-framework-template). After changing `AGENTS.md` or `.agents/` there, run `scripts/agents/sync` from a standalone copy of the template (inside a parent repository, `git rev-parse` would point the scripts at that repository's root).
+- The template's `docs/framework/FRAMEWORK.md` must stay identical to `FRAMEWORK.md` here: copy it over after every edit.
+- On each release, bump the version in `FRAMEWORK.md` (Status) and this README together.
 
 ---
 
 ## Influences
 
-Robert C. Martin (*Clean Code*, acceptance pipelines, mutation, CRAP, SwarmForge) · Fabio Akita (*Clean Code for AI Agents*) · BigPowers (Pi package) · Matt Pocock (Grill Me) · Lucas Montano (RFCs, quality gates) · architecture.md · John Ousterhout (*A Philosophy of Software Design*) · DDD, BDD, TDD · OpenTelemetry and the RED method · the walking skeleton (Cockburn; Freeman & Pryce).
+Robert C. Martin (*Clean Code*, acceptance pipelines, mutation, CRAP, SwarmForge) · Fabio Akita (*Clean Code for AI Agents*) · BigPowers (Pi package) · Matt Pocock (Grill Me) · Lucas Montano (RFCs, quality gates) · architecture.md · John Ousterhout (*A Philosophy of Software Design*) · DDD, BDD, TDD · OpenTelemetry and the RED method · the walking skeleton (Cockburn; Freeman & Pryce) · Cloudflare (`security-audit-skill`).
 
 What was taken from each and what was rejected: [FRAMEWORK.md](FRAMEWORK.md) §21.
 

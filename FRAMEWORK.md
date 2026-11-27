@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | Design v1.4.0 — settled decisions plus clearly marked proposals |
-| Last updated | 2026-11-26 |
-| Companion | `bootstrap.sh` creates the repository skeleton described here |
-| Distribution | Published in the public framework repository **and** copied into every project at `docs/framework/FRAMEWORK.md`. Agents do not read it: what they need is in `AGENTS.md`, `.agents/` and the project docs, and read guards keep this file out of their context (§8.4) |
+| Status | Design v1.5.0 — settled decisions plus clearly marked proposals |
+| Last updated | 2026-11-27 |
+| Companion | `ai-framework-template/` (https://github.com/phlogan/ai-framework-template) — the ready-to-copy repository skeleton described here, for brand-new projects |
+| Distribution | Published in the public framework repository **and** shipped inside the template at `docs/framework/FRAMEWORK.md`, so every project keeps a copy. Agents do not read it: what they need is in `AGENTS.md`, `.agents/` and the project docs, and read guards keep this file out of their context (§8.4) |
 
 ---
 
@@ -55,11 +55,13 @@ Create a **portable repository template** for new projects that:
 - Implementation of features, improvements and user stories (`/implement`).
 - Planning and documentation (`/plan`).
 - Bug fixing (`/bug-fix`).
-- Bootstrap of the framework into an existing codebase **or a brand-new project with no code and no language chosen yet** (`bootstrap.sh` + the `bootstrap` agent workflow). For brand-new projects, bootstrap ends with a **walking skeleton**: the smallest runnable app per area that passes every gate, with no business features.
+- On-demand deep security audits and focused security reviews (`/security-audit`), backed by Cloudflare's vendored `security-audit` skill.
+- Starting a **brand-new project with no code and no language chosen yet**: copy the template folder (`ai-framework-template/`) and run the `bootstrap` agent workflow. Bootstrap ends with a **walking skeleton**: the smallest runnable app per area that passes every gate, with no business features.
 - Observability (logs, metrics, tracing) for all running code, through a tech-agnostic project interface (§13).
 
 ### Out of scope (for now)
 
+- **Adopting the framework in an existing codebase** (D-61). The template and the bootstrap workflow assume an empty project; supporting existing code is deferred (§20).
 - Generating application *features* during bootstrap. Bootstrap stops at the walking skeleton.
 - Language-specific tool choices (each project picks them during bootstrap; see §14).
 - Metrics such as velocity or complexity points (rejected for now; see §21).
@@ -71,25 +73,24 @@ Create a **portable repository template** for new projects that:
 ### 2.1 First-time setup
 
 ```bash
-# In an empty or existing repository
-bash bootstrap.sh --name "My Project"            # creates the skeleton (never overwrites)
-bash bootstrap.sh --name "My Project" --ci github # also writes the GitHub Actions wrapper
-bash bootstrap.sh --framework-url https://github.com/<owner>/<repo>   # public link used in the docs
-bash bootstrap.sh --update-framework-docs         # refresh docs/framework/ only, after a framework release
+# Copy the template into a new folder (hidden files included) and make it a repository
+git clone https://github.com/phlogan/ai-framework-template.git
+cp -R ai-framework-template/ai-framework-template my-project
+cd my-project && git init -b main
+
+# …or fetch only the template files
+npx degit phlogan/ai-framework-template/ai-framework-template my-project
 ```
 
-Then open your agent and run the bootstrap workflow:
+Then open your agent in the new folder and run the bootstrap workflow:
 
 ```
 Follow .agents/workflows/bootstrap.md
 ```
 
-The agent's **first question is whether the project is brand-new** (no code yet) or has existing code (it proposes an answer based on what it sees in the folder).
+The agent first checks that the folder holds no application code (existing codebases are not supported yet, D-61), asks for the project name and replaces the `{{PROJECT_NAME}}` placeholder. Then: interview about the product → choose language, framework and hosting per area (the agent proposes options with trade-offs when you have no preference) → choose observability tooling → build the walking skeleton → fill `ARCHITECTURE.md` and the first domain docs → pick deterministic tools for every gate and wire them into `scripts/gates/stack.conf` → regenerate tool adapters, run the gates and turn on strict mode.
 
-- **Brand-new:** interview about the product → choose language, framework and hosting per area (the agent proposes options with trade-offs when you have no preference) → choose observability tooling → build the walking skeleton.
-- **Existing code:** map the codebase → interview only for what the code cannot answer → detect current observability tooling and choose the target.
-
-Both paths then fill `ARCHITECTURE.md` and the first domain docs, pick deterministic tools for every gate, wire them into `scripts/gates/stack.conf`, generate tool adapters, run the gates and turn on strict mode.
+**Updating `docs/framework/FRAMEWORK.md`** after a framework release: copy the new `FRAMEWORK.md` from the framework repository over it. Nothing else in the project needs to change.
 
 ### 2.2 Daily use
 
@@ -98,6 +99,7 @@ Both paths then fill `ARCHITECTURE.md` and the first domain docs, pick determini
 | Think, research, decide, document | `/plan <idea>` | Story spec, decision records, diagrams. **No code.** Approved specs wait in `docs/stories/backlog/` |
 | Build a planned story | `/implement ST-012` (or `/implement` to pick from the backlog) | Tests → code → gates → AI review → PR with human summary |
 | Fix a defect | `/bug-fix <symptom>` | Root cause → failing regression test → fix → all gates |
+| Run a security review or audit | `/security-audit` | Read-only guidance review or 6-phase audit with verified findings; `confirmed` items feed into `/bug-fix` or `/plan` |
 | Not sure | Just describe the request | The agent picks the workflow (§10.3) and states its choice in one line |
 
 ### 2.3 Commands you (or CI) run
@@ -116,15 +118,15 @@ scripts/agents/sync --check                        # fail if generated files are
 
 Environment variables: `PR_BODY_FILE` (same as `--pr-body`), `GATES_BASE` (base ref to diff against; CI sets it to the PR target), `PERF_ENV` (enables the performance gate). The report is written to `.gates/report.md` with logs in `.gates/logs/` (gitignored).
 
-### 2.4 What the script does vs. what the agent does
+### 2.4 What the template provides vs. what the agent does
 
-| `bootstrap.sh` (deterministic) | Bootstrap workflow (agent, judgment) |
+| Template (`ai-framework-template/`, ready-made) | Bootstrap workflow (agent, judgment) |
 |---|---|
-| Creates folders, templates, `AGENTS.md`, `.agents/` files, gate scripts, `sync`, PR template, CI wrapper | Asks whether the project is brand-new; interviews the human; maps existing code |
-| Copies this document to `docs/framework/FRAMEWORK.md` and adds read guards so agents do not load it (§8.4) | Brand-new: chooses the stack with the human and builds the walking skeleton |
-| Reports whether source code was detected (hint for the brand-new question) | Fills `ARCHITECTURE.md` and domain docs (no invented rules) |
-| Generates tool adapters; adds `.gates/` to `.gitignore`; `git init` if needed | Chooses observability tooling; creates the observability module |
-| Never overwrites existing files (`--force` to override) | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, runs gates, turns on strict mode |
+| Folders, doc templates, `AGENTS.md`, `.agents/` files, gate scripts, `sync`, PR template, GitHub Actions wrapper | Checks the folder is empty of application code; asks for the project name and replaces the placeholder |
+| This document at `docs/framework/FRAMEWORK.md`, with read guards so agents do not load it (§8.4) | Interviews the human; chooses the stack per area and builds the walking skeleton |
+| Tool adapters already generated (`CLAUDE.md`, `.claude/`, `.codex/`, `.cursor/`, Copilot) | Fills `ARCHITECTURE.md` and domain docs (no invented rules) |
+| `.gitignore` for `.gates/` and `.agents/runs/`; default areas `frontend` and `backend` | Chooses observability tooling; creates the observability module; adjusts the areas |
+| Placeholders: `{{PROJECT_NAME}}`, empty `stack.conf`, `gates_strict: false` | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, runs gates, turns on strict mode |
 
 ### 2.5 What the human reviews
 
@@ -212,6 +214,7 @@ flowchart TB
     W1["/plan"]
     W2["/implement"]
     W4["/bug-fix"]
+    W5["/security-audit"]
   end
   subgraph R[Roles]
     R1[Planner]
@@ -331,6 +334,8 @@ Moved elsewhere: glossary → domain docs; project identification → README; ro
 
 ## 7. Repository structure
 
+This is the content of `ai-framework-template/`, i.e. what every new project starts with.
+
 ```
 AGENTS.md                         # ≤200 lines, single source of agent rules
 ARCHITECTURE.md                   # architecture map, Mermaid
@@ -364,14 +369,14 @@ scripts/
 .agents/
   config.md                       # frontmatter: models, thresholds, paths, regexes
   orchestrator.md                 # how workflows are run; orchestrator model settings
-  workflows/  bootstrap.md plan.md implement.md bug-fix.md
+  workflows/  bootstrap.md plan.md implement.md bug-fix.md security-audit.md
   roles/      planner.md tester.md builder.md refactorer.md reviewer.md
-  skills/     load-context.md interview.md reuse-check.md tdd-loop.md record-decision.md draw-diagram.md
+  skills/     load-context.md interview.md reuse-check.md tdd-loop.md record-decision.md draw-diagram.md security-audit/
   subtasks/   doc-drift-check.md
   runs/                           # handoff logs per story/task (gitignored)
 .github/
   pull_request_template.md        # human summary structure
-  workflows/ci.yml                # optional thin wrapper (--ci github)
+  workflows/ci.yml                # thin CI wrapper (delete or replace if you use another CI)
 .claude/settings.json             # read guard: asks before an agent reads FRAMEWORK.md
 .cursorignore                     # read guard for Cursor
 # generated by scripts/agents/sync — never edit by hand:
@@ -381,7 +386,7 @@ CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .
 
 **Front-end and back-end are separate areas** sharing the same domain docs, architecture, workflows and gates. Tests are organized **by module** inside each area so a change to `payments` runs `payments` regression. Each area also has an **observability module** (path chosen at bootstrap, e.g. `backend/src/observability/`), the only place allowed to import telemetry vendor SDKs (§13).
 
-**Where the framework lives.** The complete design (this document) and `bootstrap.sh` are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,100 lines, agents are kept out of it by default (§8.4): everything they act on is already in `AGENTS.md`, `.agents/` and the project docs.
+**Where the framework lives.** The complete design (this document) and the template are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,100 lines, agents are kept out of it by default (§8.4): everything they act on is already in `AGENTS.md`, `.agents/` and the project docs.
 
 ---
 
@@ -544,6 +549,7 @@ The orchestrator (§8.5) is not a role: it coordinates and changes only the stor
 | `/plan` | Planner (+ Reviewer optional) | Doc checks + observability | Writes it; approved specs go to `backlog/` |
 | `/implement` | Tester → Builder → Refactorer ⇄ gates → Reviewer | All, expensive ones selected by impact | Required: taken from `backlog/` (runs the `/plan` interview first if missing) |
 | `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer (Refactorer only when a structural gate fails) | All, plus regression test | Optional; bug report in PR |
+| `/security-audit` | Standalone (not orchestrated; uses the vendored skill's own parent/hunter/verifier flow) | None (read-only; runs the skill's `.cjs` validators) | None; `confirmed` findings feed into `/bug-fix` or `/plan` |
 
 All roles run as separate agents; the orchestrator moves work between them through handoff reports (§8.5).
 
@@ -603,49 +609,45 @@ flowchart LR
   G -->|no P0/P1| RV[Reviewer]
 ```
 
+**`/security-audit`** — on-demand, read-only security review or full codebase audit (backed by Cloudflare's vendored `.agents/skills/security-audit/SKILL.md`, `orchestrated: false`):
+- **Not a per-PR gate.** Fast deterministic security checks (`SAST`, secrets, dependency audit) cover PRs in `scripts/gates/run`. Run `/security-audit` **pre-release**, after **high-risk changes** (authn/authz, crypto, payments, multi-tenancy, new external integrations, LLM features, trust-boundary changes in `ARCHITECTURE.md`), and on a **periodic cadence** (monthly or quarterly).
+- **Two modes:** *guidance mode* (default — security questions, focused review, triage; writes no files) and *full audit mode* (6-phase reconnaissance, coverage-led hunting, fresh independent verification, schema-validated `findings.json`, and reporting, with `quick`, `standard` or `deep` profiles and optional scoped paths).
+- **Outputs stay outside Git** (`~/security-audit-skill/<repo-name>/run-<N>`, or gitignored `.agents/runs/security-audit/`).
+- **Handoff into the framework:** `confirmed` findings open `/bug-fix` (or `/plan` for architectural/trust-boundary fixes); `needs_validation` findings surface as human-review items or backlog stories; mismatches between recon `architecture.md` and `ARCHITECTURE.md` are recorded as code–doc discrepancies (§11.3).
+- **Prerequisites:** Node.js (for the skill's zero-dependency `.cjs` validators) and an OS-enforced sandbox with no external network before running any target code.
+
 ### 10.3 Automatic selection when no workflow is named
 
 - The request describes a defect → `/bug-fix`.
 - The request asks to think, research, decide or document → `/plan`.
 - The request asks to build something → `/implement` (which runs the `/plan` interview first when no approved spec exists).
+- The request asks for a security review or audit → `/security-audit`.
 
 The agent states its choice in one line; the human can override.
 
 ### 10.4 Bootstrap workflow (one time)
 
-Bootstrap runs in a single session and is not orchestrated. The first question is **"Is this project brand-new (no code yet), or is there existing code?"** The agent proposes the answer from what it sees (`bootstrap.sh` prints whether source code was detected) and the human confirms.
+Bootstrap runs in a single session, right after a new project is created from the template, and is not orchestrated. It supports **brand-new projects only** (D-61): if the folder already holds application code, the agent stops and says so.
 
 ```mermaid
 flowchart TD
-  Q{Brand-new?} -->|yes| A1[Product interview]
+  P[Preconditions<br/>no app code · git · project name] --> A1[Product interview]
   A1 --> A2[Choose stack per area<br/>agent proposes options]
   A2 --> A3[Choose observability tooling]
   A3 --> A4[Walking skeleton<br/>per area]
-  Q -->|no| B1[Map existing code]
-  B1 --> B2[Interview the gaps]
-  B2 --> B3[Detect current telemetry<br/>choose target]
   A4 --> C[Fill ARCHITECTURE.md + domain docs]
-  B3 --> C
   C --> D[Choose gate tools, fill stack.conf]
   D --> E[CI setup, sync, gates green, strict on]
 ```
 
-**Brand-new path**
-
+0. **Preconditions:** no application code in the folder; a Git repository; the project name replaces the `{{PROJECT_NAME}}` placeholder; the template's "Start here" section is removed from `README.md`.
 1. **Product interview:** purpose, users, core journeys, bounded contexts, non-functional needs (scale, latency, availability, personal data, compliance), team skills, hosting and budget constraints.
 2. **Stack per area:** ask for preferences (language, framework, database, hosting). If there are none, propose 2–3 options with trade-offs. Selection criteria, in order: fits the needs; mainstream and boring; **mature deterministic tooling for every gate** (a language without usable mutation or CRAP tooling weakens the framework); least code to write. Record as a decision. Confirm the areas (add or remove `frontend`/`backend`).
 3. **Observability tooling:** where logs, metrics and traces go, or "OpenTelemetry now, backend later". Record as a decision.
 4. **Walking skeleton:** per area, the official minimal project setup, one health/hello entry point that goes end to end through the observability module (log, metric, span), one unit test, one acceptance test. **No business features.**
+5. **Docs, tools and gates:** fill the docs, choose and configure tools for every gate (recorded as a decision), add CI language setup, run `sync`, get the gates green and set `gates_strict: true`.
 
-**Existing-code path**
-
-1. Map structure, languages, modules, tests, CI and current telemetry.
-2. Interview only for what the code cannot answer.
-3. Choose the target observability tooling. If existing code lacks telemetry, **do not retrofit it during bootstrap**: create the observability module and an approved backlog story for the retrofit.
-
-**Both paths** then fill the docs, choose and configure tools for every gate (recorded as a decision), add CI language setup, run `sync`, get the gates green and set `gates_strict: true`.
-
-### 10.5 Shared skills (six)
+### 10.5 Shared skills (six + vendored security-audit)
 
 | Skill | Purpose |
 |---|---|
@@ -655,6 +657,7 @@ flowchart TD
 | `tdd-loop` | Red (fails for the right reason) → green → simplify |
 | `record-decision` | Write a `DEC-` record with options, evidence, reversibility, validation |
 | `draw-diagram` | Mermaid conventions per diagram type |
+| `security-audit/` | Vendored Cloudflare `security-audit-skill` (MIT, pinned commit in `UPSTREAM.md`): playbooks, schemas and `.cjs` validators used by `/security-audit` |
 
 Plus one subtask: `doc-drift-check` (small model).
 
@@ -907,7 +910,7 @@ flowchart LR
 
 ### 14.4 Unconfigured gates and strict mode
 
-Stack commands live in `scripts/gates/stack.conf` and are empty after bootstrap. An empty command reports **NOT CONFIGURED**: a warning while `gates_strict: false`, a failure once the bootstrap workflow sets `gates_strict: true`. The same applies to an unconfigured `observability_modules` setting. *Why:* a fresh scaffold must not pretend to be checked.
+Stack commands live in `scripts/gates/stack.conf` and are empty in the template. An empty command reports **NOT CONFIGURED**: a warning while `gates_strict: false`, a failure once the bootstrap workflow sets `gates_strict: true`. The same applies to an unconfigured `observability_modules` setting. *Why:* a fresh scaffold must not pretend to be checked.
 
 ### 14.5 Doc drift (the one AI check besides review)
 
@@ -991,7 +994,7 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-35 | Errors include value, expected shape, fix hint — never secrets/PII | Agent debugging without leaking data |
 | D-36 | Always green; discovered defects fixed or logged; dismissive phrases banned | Red gates are never ignored |
 | D-37 | Test-to-pass edits forbidden; additions allowed; removed/changed lines need `DEC-` | Tests guard behavior |
-| D-38 | Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
+| D-38 | *(Superseded by D-60)* Bootstrap = deterministic script + agent workflow for judgment steps | Deterministic where possible |
 | D-39 | Front-end and back-end separate areas sharing domain, architecture, workflows and gates | Clear ownership, one foundation |
 | D-40 | `docs/stories/backlog/` holds approved, not-started specs; a script checks folder ↔ status | "What is ready to build" is visible at a glance |
 | D-41 | Doc budgets get 10% tolerance (warn), fail beyond; TL;DR has none | Avoid failing on a few lines while keeping docs short |
@@ -999,9 +1002,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-43 | *(Superseded by D-49)* Full framework doc lives in a public repo; projects get only a summary | Essentials in every project without copying the full design |
 | D-44 | Observability (logs, metrics, traces) mandatory for every entry point and outbound call, via a project-owned module; vendor SDKs only inside it | Operable, debuggable code; no vendor lock-in; telemetry testable with a fake |
 | D-45 | OpenTelemetry as the recommended default adapter; backend chosen at bootstrap | Vendor-neutral standard |
-| D-46 | Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
+| D-46 | *(Superseded by D-61)* Bootstrap asks first whether the project is brand-new; brand-new path chooses the stack and ends with a walking skeleton | Support starting from zero, including choosing the language |
 | D-47 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
-| D-48 | Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
+| D-48 | *(Superseded by D-61)* Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
 | D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; no summary; agents open it only when a human asks, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens; one source, nothing to keep in sync |
 | D-50 | Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
 | D-51 | An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
@@ -1013,6 +1016,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-57 | Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
 | D-58 | Test-edit decisions are read only from the PR's "Tests changed" section or a `Tests-changed:` commit trailer, and must exist in `docs/decisions/` | An unrelated `DEC-` elsewhere in the PR must not unlock test changes |
 | D-59 | `pending-items` gate: CI fails unless the PR's "Pending items" section says `none` | Make "pending items block merge" (D-05) deterministic instead of relying on a human noticing |
+| D-60 | A ready-made template folder (`ai-framework-template/`) replaces the `bootstrap.sh` generator; the agent workflow still does the judgment steps | Plug and play: what you copy is what you get, files are reviewable as files, and there is no generator script embedding every file to maintain |
+| D-61 | The framework targets brand-new projects only, for now; the bootstrap workflow stops if application code exists | One simple path first; adopting existing codebases (mapping, telemetry retrofit) is deferred |
+| D-62 | Vendor Cloudflare's `security-audit` skill under `.agents/skills/security-audit/` (MIT, pinned commit) behind a standalone, non-orchestrated `/security-audit` workflow | Keeps the template portable and version-pinned in Git (D-01) across all agent tools; separates deep, non-deterministic AI security audits (pre-release, high-risk changes, periodic sweeps) from fast deterministic per-PR gates (D-21) |
 
 ---
 
@@ -1037,11 +1043,14 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Full doc in every project, agents kept out of it | Rationale always at hand for humans; one source with nothing to sync; low token cost for agents | Agents cannot consult the design rationale on their own; they ask, or a human points them to a section |
 | Cursor read guard is a hard block | No accidental token burn in Cursor | Cursor cannot read the full doc even when asked, until the `.cursorignore` line is removed |
 | 10% budget tolerance | Fewer pointless failures | Docs can sit slightly over budget indefinitely (they warn) |
+| Template folder instead of a generator script | Plug and play; every file is visible and reviewable as itself; nothing to run before the agent starts | No command-line options: the project name, areas and CI are adjusted by the bootstrap workflow instead |
+| Brand-new projects only | A single, simpler bootstrap path | Teams with an existing codebase cannot adopt the framework yet |
 
 ---
 
 ## 19. Known limitations
 
+- **Brand-new projects only.** The template and bootstrap workflow do not support adding the framework to an existing codebase yet (D-61).
 - **Stack commands are empty until bootstrap.** The framework is stack-neutral; quality depends on the tools chosen per language.
 - **Mutation and CRAP tooling varies by language.** Some ecosystems lack mature tools; the gate then stays NOT CONFIGURED and must be waived explicitly.
 - **Performance tests need a comparable environment and baseline.** Without one, results are noise; the gate runs only when `PERF_ENV` is set.
@@ -1060,8 +1069,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 - **The Antigravity adapter is opt-in and experimental.** Generated agents declare no tool list, because tool names have not been verified; check that roles can edit files before relying on it.
 - **Tools without sub-agents** (e.g. Cursor, Copilot) run roles sequentially in fresh chats, which weakens role independence.
 - **Read guards are best-effort.** Only Claude Code (ask rule) and Cursor (hard block) have tool-level guards; other tools follow the `AGENTS.md` rule, and terminal commands bypass tool guards everywhere.
-- **The brand-new path depends on each ecosystem's generators** (e.g. official project creators); their output changes over time, so the walking skeleton is built by the agent, not templated by the script.
+- **The walking skeleton depends on each ecosystem's generators** (e.g. official project creators); their output changes over time, so the skeleton is built by the agent during bootstrap, not shipped in the template.
 - **Tested on Linux with GNU tools.** Scripts avoid bash 4 features and GNU-only options so they should run on macOS's bash 3.2 and BSD tools, but that has not been tested yet.
+- **`/security-audit` requires Node.js and an OS-enforced sandbox.** The vendored Cloudflare skill uses zero-dependency `.cjs` validators (requiring Node.js even on non-JS stacks) and requires a no-network OS sandbox before executing target code; without one, it stays read-only and marks execution-dependent checks `needs_validation`.
 
 ---
 
@@ -1072,8 +1082,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Confirm thresholds: files 300/500, functions 20/40, loop rounds 3 | Proposed |
 | Writing style for nontechnical readers (e.g. a light controlled-English rule) | Open |
 | Language-specific tool choices | Done per project at bootstrap |
-| Application scaffolding (new app from scratch) | Partly done: bootstrap brand-new path ends at a walking skeleton; feature scaffolding stays out of scope |
-| Public repository URL for the full framework | Open: pass with `--framework-url` until set as the default |
+| Application scaffolding (new app from scratch) | Partly done: the template plus the bootstrap workflow end at a walking skeleton; feature scaffolding stays out of scope |
+| Adopting the framework in an existing codebase (map code, interview the gaps, telemetry retrofit as a backlog story) | Deferred (D-61); the existing-code path of the retired `bootstrap.sh` (v1.4.0, in Git history) is the starting point |
+| Public repository URL for the full framework | Set: https://github.com/phlogan/ai-framework |
 | Exact command syntax per IDE beyond what `sync` generates | Deferred |
 | Metrics (cycle time, complexity points) | Rejected for now; revisit if velocity data is wanted |
 | Automated detection of removed comments | Deferred |
@@ -1102,6 +1113,8 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 **Walking skeleton (Cockburn; Freeman & Pryce, *Growing Object-Oriented Software, Guided by Tests*).** Took: build the thinnest end-to-end slice first, with tests and deployment wired, before any feature.
 
 **DDD / BDD / TDD (Fowler, Cucumber docs).** Took the intent; rejected mandatory ceremony and executable Gherkin.
+
+**Cloudflare — `security-audit-skill` (MIT).** Vendored as `.agents/skills/security-audit/` and exposed through the on-demand `/security-audit` workflow: guidance vs. full-audit modes, coverage ledgers, independent fresh verifier agents, and zero-dependency schema/ledger validators.
 
 ---
 
@@ -1134,4 +1147,5 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Fake telemetry | In-memory adapter used by tests to assert logs, metrics and spans |
 | RED metrics | Rate, errors, duration — required for every entry point |
 | Walking skeleton | Smallest runnable app per area that passes every gate, with no features |
-| Brand-new path | Bootstrap branch for projects with no code and no stack chosen yet |
+| Template | `ai-framework-template/`: the ready-made skeleton copied to start a new project |
+| Bootstrap workflow | One-time agent workflow that turns a fresh copy of the template into a walking skeleton with configured gates |
