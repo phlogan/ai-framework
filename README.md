@@ -2,12 +2,12 @@
 
 A portable repository template that lets AI agents do most of the implementation work **without line-by-line human review**, while stopping them from inventing business rules or architectural decisions.
 
-Humans approve *what* gets built. An orchestrator runs explicit workflows in which five roles work as **separate agents**. Deterministic scripts decide whether the result can merge. An AI reviewer and a short human review close the loop.
+Humans approve *what* gets built. One agent, the **Coder**, builds it, tests first. Hooks catch mistakes early, and deterministic scripts decide whether the result can merge. An AI reviewer and a short human review close the loop.
 
 > **The best code is no code at all.**
 
 - Works with any agent or IDE that reads Markdown: one `AGENTS.md` source, with generated files for Claude Code, Codex, Cursor, GitHub Copilot and (opt-in) Antigravity.
-- Native sub-agents where the tool has them (Claude Code, Codex, Antigravity). No LangChain or extra runtime.
+- Lean on tokens: one session does the work. A separate agent is used only to review the result.
 - Everything lives in Git: Markdown, config and shell scripts. No service to run.
 - Plug and play for **brand-new projects**: copy the template from [ai-framework-template](https://github.com/phlogan/ai-framework-template), and the agent takes you from zero (even before you've picked a language) to a walking skeleton with every gate wired. Existing codebases are not supported yet.
 
@@ -19,19 +19,21 @@ Humans approve *what* gets built. An orchestrator runs explicit workflows in whi
 flowchart TB
   F[Foundations<br/>principles · clean code rules · agent config] --> D
   D[Living docs<br/>architecture · domain rules · decisions · story specs] --> W
-  W[Workflows<br/>/plan · /implement · /bug-fix · /security-audit<br/>run by an orchestrator] --> R
-  R[Roles as separate agents<br/>Planner · Tester · Builder · Refactorer · Reviewer] --> G
-  G[Gates<br/>deterministic scripts, one entry point] --> H
+  W[Workflows<br/>/plan · /implement · /bug-fix · /security-audit] --> R
+  R[Coder<br/>red → green → refactor] --> K
+  K[Hooks<br/>early, local feedback] --> G
+  G[Gates<br/>deterministic scripts, one entry point] --> V
+  V[Reviewer<br/>separate agent, fresh context] --> H
   H[Human review<br/>rules, decisions, risks, pending items]
 ```
 
-1. **`/plan`** turns an idea into a short, approved **story spec**: problem, scope, acceptance criteria with IDs, rules and observability. Nothing is coded.
-2. **`/implement`** builds it. The session that receives the command becomes the **orchestrator**: it never writes code, and spawns each role as a separate agent.
-   - A **Tester** writes tests first.
-   - A **Builder** writes the simplest code that passes, and reports what it did and why.
-   - A **Refactorer** improves the structure with fresh eyes. If the code only passes because the tests are weak, it sends the flow back to the Tester.
-   - The **gates** run until no blocking finding remains, each finding routed to the right role.
-   - A fresh-context **Reviewer** writes the PR summary.
+1. **`/plan`** turns an idea into a short, approved **story spec**: problem, scope, acceptance criteria with IDs, rules and observability. Nothing is coded. Small changes don't need one.
+2. **`/implement`** builds it. One **Coder** does it all, in the same session:
+   - **Red:** writes the tests first and confirms they fail for the right reason.
+   - **Green:** writes the simplest code that passes.
+   - **Refactor:** improves the structure without changing behavior, or changes nothing.
+   - Runs the **gates** and fixes the findings until nothing blocking remains.
+   - Asks a fresh-context **Reviewer** for a review, then writes the PR summary.
 3. **The human** reads only the summary: business rules touched, decisions made, pending items, risks.
 4. **Agents never invent rules.** When the evidence is missing, the gap becomes a *pending item* that blocks merge.
 
@@ -76,31 +78,32 @@ The bootstrap workflow runs once:
 |---|---|
 | Think, research, decide, document | `/plan <idea>` |
 | Build an approved story | `/implement ST-012` (or `/implement` to pick from the backlog) |
+| Make a small change | `/implement <change>`; the agent suggests `/plan` if the change looks big |
 | Fix a defect | `/bug-fix <symptom>` |
 | Run a deep security review or audit (pre-release, high-risk changes, periodic) | `/security-audit` |
 | Not sure | Describe the request; the agent picks the workflow and tells you why |
 
 ```bash
-scripts/gates/run                              # all gates for the default workflow
+scripts/gates/run                              # default gate set
 scripts/gates/run --workflow bug-fix           # gate set for one workflow
 scripts/gates/run --scope all                  # whole repo instead of changed files
 scripts/agents/sync                            # regenerate CLAUDE.md, .cursor/rules, …
+git config core.hooksPath scripts/hooks        # once per clone: turn on the pre-commit hook
 ```
 
 ### How the agents work together
 
 | Agent | Does | Changes |
 |---|---|---|
-| Orchestrator | Runs the workflow, spawns roles, routes handoffs and send-backs | Story spec status only |
-| Planner | Interviews, specs, decisions, diagrams; root cause for bugs | Docs |
-| Tester | Tests before code; kills surviving mutants | Tests |
-| Builder | Simplest code that passes; no refactoring | Production code |
-| Refactorer | Refactor, send back to Tester, or no changes | Code structure only |
-| Reviewer | Fresh-context review and PR summary | PR summary |
+| Planner | Interviews, specs, diagrams, with `/plan` | Docs |
+| **Coder** | The default for any implementation, with `/implement` and `/bug-fix`: tests, code, refactoring, decisions, docs, PR summary | Everything the task needs |
+| Reviewer | Fresh-context review | Nothing; returns a report |
 
-Every role ends with the same **handoff report** (status, what, why, files, commands, deliberate shortcuts, open questions, next step). One round limit covers send-backs and gate retries, so loops always end. Tools without sub-agents run the roles one after another in fresh chats.
+The Planner and the Coder are your main session, not extra agents. Only the review runs separately.
 
-**`/bug-fix`:** Planner (root cause) → Tester (failing regression test) → Builder (minimal fix) → all gates → Reviewer. The Refactorer joins only if a structural gate fails, and only on the code the fix touched.
+The Coder writes both the tests and the code, so **gates keep the tests honest**: tests must be committed before the code, existing tests are protected, and mutation testing finds tests that check nothing. One round limit covers gate retries and reviews, so loops always end.
+
+**`/bug-fix`:** the Coder finds the root cause, writes a failing regression test and applies the minimal fix → all gates → Reviewer. It refactors only if a structural gate fails, and only the code the fix touched.
 
 ---
 
@@ -120,30 +123,33 @@ docs/
   engineering/               # code rules, tiers, exceptions
 scripts/
   gates/                     # one entry point + deterministic checks
+  hooks/                     # early checks on edit, stop and commit (call the gate checks)
   agents/sync                # generates tool-specific agent files
 .agents/
   config.md                  # models, thresholds, budgets, paths (frontmatter)
-  orchestrator.md            # how workflows run; orchestrator model settings
   workflows/                 # plan, implement, bug-fix, bootstrap, security-audit
-  roles/                     # planner, tester, builder, refactorer, reviewer
+  roles/                     # planner, coder, reviewer
   skills/                    # six shared procedures + vendored Cloudflare security-audit/
   subtasks/                  # doc-drift check (small model)
+.claude/settings.json        # read guard and Claude Code hooks
 .github/pull_request_template.md
 .github/workflows/ci.yml     # thin CI wrapper around scripts/gates/run
 frontend/  backend/          # default areas (the bootstrap workflow adjusts them)
 # generated by scripts/agents/sync: CLAUDE.md, .claude/, .codex/, .cursor/rules/, .github/copilot-instructions.md
 ```
 
-**Token economy:** the full design (about 1,100 lines) is copied into every project for humans, but agents don't need it: their rules are in `AGENTS.md` and their procedures in `.agents/`. An `AGENTS.md` rule keeps them out of it, Claude Code asks your permission before reading it, and Cursor's `.cursorignore` hides it entirely.
+**Token economy:** the full design (about 1,200 lines) is copied into every project for humans, but agents don't need it: their rules are in `AGENTS.md` and their procedures in `.agents/`. An `AGENTS.md` rule keeps them out of it, Claude Code asks your permission before reading it, and Cursor's `.cursorignore` hides it entirely.
 
 ---
 
 ## Core ideas
 
 - **Docs are short and two-layered.** Every living doc has a human TL;DR (≤5 lines) and an authoritative Detail section, with line budgets enforced by script.
+- **One Coder, few agents.** One session does the work; a separate agent runs only for the review, where fresh eyes are worth the tokens.
 - **Deterministic over AI.** If a script can check it, a script checks it. AI writes specs, tests and code, and does the code review.
 - **Clean code for agents.** Small files, unique names, explicit types, comments that explain *why* and link to decisions. Each rule has a tier (P0–P3) and an enforcer: a tool, or the reviewer.
 - **Existing tests guard behavior.** Changing, renaming or deleting an existing test requires a decision listed under "Tests changed" in the PR. Adding tests is always fine.
+- **Planning is suggested, not forced.** The agent proposes `/plan` for big changes; you decide.
 - **Pending items block merge.** Anything an agent couldn't decide from evidence is listed in the PR, and CI fails until that list says `none`.
 - **Everything that runs is observable.** Entry points and outbound calls emit logs, metrics and traces through a project-owned module. Vendor SDKs stay inside that module, and tests check telemetry with an in-memory fake.
 - **Always green.** A red gate is fixed or logged as a pending item. "Pre-existing" is not an excuse.
@@ -156,9 +162,11 @@ frontend/  backend/          # default areas (the bootstrap workflow adjusts the
 | Behavior | acceptance tests named with criterion IDs, traceability |
 | Quality | coverage, mutation testing, CRAP, duplication, module dependency rules |
 | Security | static analysis, secret detection, dependency audit |
-| Framework | doc structure and budgets, broken references, Mermaid syntax, test-edit protection, pending items, observability, adapter sync |
+| Framework | doc structure and budgets, broken references, Mermaid syntax, tests before code, test-edit protection, pending items, observability, adapter sync |
 
 The framework checks ship as portable shell scripts. Stack-specific commands (your linter, test runner, mutation tool…) go in `scripts/gates/stack.conf` during bootstrap; the template ships it empty. Until they're filled in, those gates warn instead of passing silently.
+
+**Hooks** run some of the same checks earlier: while the agent edits docs, when it stops, and on every commit. They are local and can be bypassed, so CI decides the merge.
 
 CI just calls `scripts/gates/run`, so switching CI providers means rewriting only a thin wrapper.
 
@@ -168,10 +176,9 @@ CI just calls `scripts/gates/run`, so switching CI providers means rewriting onl
 
 Everything adjustable lives in the frontmatter of `.agents/config.md`:
 
-- **Models and settings per agent tool:** `claude_*`, `codex_*` and `antigravity_*` map each tier (small/medium/large) to a model; `effort_*` sets the default reasoning effort. The orchestrator, any role or subtask can override with `effort`, `max_turns`, `model_claude`, `model_codex` or `model_antigravity` in its frontmatter.
+- **Models and settings per agent tool:** `claude_*`, `codex_*` and `antigravity_*` map each tier (small/medium/large) to a model; `effort_*` sets the default reasoning effort. Any workflow, role or subtask can override with `effort`, `max_turns`, `model_claude`, `model_codex` or `model_antigravity` in its frontmatter.
 - **Adapters:** which tools to generate files for (`adapters: claude codex cursor copilot`, add `antigravity` to opt in).
-- **`resume_roles`:** when the flow returns to a role, start a **fresh agent** with the handoff log (default: independent, small context, works in every tool) or **resume its previous agent** (remembers earlier work, but keeps its blind spots and a growing context). Full trade-offs: [FRAMEWORK.md](FRAMEWORK.md) §8.5.
-- **Thresholds:** file and function sizes, nesting, parameters, the round limit for send-backs and gate retries.
+- **Thresholds:** file and function sizes, nesting, parameters, the round limit for gate retries and reviews.
 - **Doc budgets:** lines per doc type, with a 10% tolerance.
 - **Paths and patterns:** areas, module roots, test files, skip markers, dependency manifests, observability modules.
 
@@ -187,18 +194,30 @@ cp ai-framework/FRAMEWORK.md my-project/docs/framework/FRAMEWORK.md
 
 Only the design document is refreshed. Changes to agent files or gate scripts in a new release are listed in its notes; apply the ones you want by hand.
 
+### From 1.5 to 2.0
+
+| Step | Files |
+|---|---|
+| Delete | `.agents/orchestrator.md`, `.agents/roles/tester.md`, `builder.md` and `refactorer.md`; the `resume_roles` line in `.agents/config.md` |
+| Update | `AGENTS.md`, the `plan`, `implement` and `bug-fix` workflows, the Planner and Reviewer roles, the `tdd-loop` skill, the story and PR templates, and `scripts/gates/` (new `test-first` check) |
+| Add | `.agents/roles/coder.md`, `scripts/hooks/`, the hooks section of `.claude/settings.json`, and `git config core.hooksPath scripts/hooks` in each clone |
+| Finish | Run `scripts/agents/sync`; it also removes the generated files of the deleted roles |
+
 ---
 
 ## Status and known limitations
 
-Version **1.5.0**. The design is settled; the agent prompts are a first draft.
+Version **2.0.0**. The design is settled; the agent prompts are a first draft.
 
 - Role and workflow prompts haven't been tuned on real projects yet.
 - Brand-new projects only: there is no supported path yet for existing codebases.
 - Stack-specific gates are empty until the bootstrap workflow fills them, and mutation/CRAP tooling quality varies by language.
 - Scripts avoid bash 4 and GNU-only features but have only been tested on Linux, not macOS.
-- Orchestration follows the workflow instructions rather than a programmed state machine; the round limit, spec state and gates catch deviations. The same roles can later be driven by a script or SDK if fully deterministic control flow is needed.
-- Per-tool settings differ: Claude Code takes model, effort and turn limits per agent; Codex takes model and effort per agent (the orchestrator uses the session's model); Antigravity takes model tiers only, and its adapter is opt-in and experimental.
+- The agent follows written instructions, not a programmed state machine; the round limit, hooks and gates catch deviations.
+- The Coder writes both the tests and the code. Gates cover part of the lost independence, and less of it in stacks without a mutation tool.
+- The `test-first` gate proves that tests were committed before the code, not that they were seen failing.
+- Hooks are local and can be bypassed. Only Claude Code has the full set; other tools get the pre-commit hook.
+- Per-tool settings differ: Claude Code takes model, effort and turn limits per agent; Codex takes model and effort per agent; Antigravity takes model tiers only, and its adapter is opt-in and experimental.
 - Read guards for the full design are best-effort. Only Claude Code and Cursor have tool-level guards, and terminal commands can bypass them.
 - The observability gate checks structure (module exists, vendor imports confined, specs filled in). Full instrumentation relies on telemetry tests and the reviewer.
 

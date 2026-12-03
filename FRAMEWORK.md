@@ -1,11 +1,11 @@
 # AI-Assisted Implementation Framework
 
-> **TL;DR** — A portable repository template that lets AI agents do most implementation work without line-by-line human review, while preventing them from inventing business or architectural decisions. Humans approve *what* to build (story specs, rules, decisions); an orchestrator runs explicit workflows in which five roles work as separate agents; deterministic scripts decide whether the result is good enough to merge; an AI reviewer and a short human review close the loop. The guiding rule: **the best code is code that did not need to be written.**
+> **TL;DR** — A portable repository template that lets AI agents do most implementation work without line-by-line human review, while preventing them from inventing business or architectural decisions. Humans approve *what* to build (story specs, rules, decisions); one agent, the Coder, builds it, tests first; hooks catch mistakes early and deterministic gates decide whether the result is good enough to merge; an AI reviewer and a short human review close the loop. The guiding rule: **the best code is code that did not need to be written.**
 
 | | |
 |---|---|
-| Status | Design v1.5.0 — settled decisions plus clearly marked proposals |
-| Last updated | 2026-11-27 |
+| Status | Design v2.0.0 — settled decisions plus clearly marked proposals |
+| Last updated | 2026-12-03 |
 | Companion | `ai-framework-template/` (https://github.com/phlogan/ai-framework-template) — the ready-to-copy repository skeleton described here, for brand-new projects |
 | Distribution | Published in the public framework repository **and** shipped inside the template at `docs/framework/FRAMEWORK.md`, so every project keeps a copy. Agents do not read it: what they need is in `AGENTS.md`, `.agents/` and the project docs, and read guards keep this file out of their context (§8.4) |
 
@@ -90,14 +90,15 @@ Follow .agents/workflows/bootstrap.md
 
 The agent first checks that the folder holds no application code (existing codebases are not supported yet, D-61), asks for the project name and replaces the `{{PROJECT_NAME}}` placeholder. Then: interview about the product → choose language, framework and hosting per area (the agent proposes options with trade-offs when you have no preference) → choose observability tooling → build the walking skeleton → fill `ARCHITECTURE.md` and the first domain docs → pick deterministic tools for every gate and wire them into `scripts/gates/stack.conf` → regenerate tool adapters, run the gates and turn on strict mode.
 
-**Updating `docs/framework/FRAMEWORK.md`** after a framework release: copy the new `FRAMEWORK.md` from the framework repository over it. Nothing else in the project needs to change.
+**Updating `docs/framework/FRAMEWORK.md`** after a framework release: copy the new `FRAMEWORK.md` from the framework repository over it. Changes to agent files, gates or hooks are listed in the release notes and applied by hand; for 1.5 → 2.0, see the migration note in the framework's `README.md`.
 
 ### 2.2 Daily use
 
 | You want to… | Run | Result |
 |---|---|---|
 | Think, research, decide, document | `/plan <idea>` | Story spec, decision records, diagrams. **No code.** Approved specs wait in `docs/stories/backlog/` |
-| Build a planned story | `/implement ST-012` (or `/implement` to pick from the backlog) | Tests → code → gates → AI review → PR with human summary |
+| Build a planned story | `/implement ST-012` (or `/implement` to pick from the backlog) | Tests → code → refactor → gates → AI review → PR with human summary |
+| Make a small change | `/implement <change>` | Same steps, no story spec needed. The agent suggests `/plan` if the change looks big (§10.3) |
 | Fix a defect | `/bug-fix <symptom>` | Root cause → failing regression test → fix → all gates |
 | Run a security review or audit | `/security-audit` | Read-only guidance review or 6-phase audit with verified findings; `confirmed` items feed into `/bug-fix` or `/plan` |
 | Not sure | Just describe the request | The agent picks the workflow (§10.3) and states its choice in one line |
@@ -105,7 +106,7 @@ The agent first checks that the folder holds no application code (existing codeb
 ### 2.3 Commands you (or CI) run
 
 ```bash
-scripts/gates/run                                  # all gates for the default workflow
+scripts/gates/run                                  # default gate set (implement)
 scripts/gates/run --workflow bug-fix               # gate set for a workflow
 scripts/gates/run --scope all                      # whole repo instead of changed files
 scripts/gates/run --pr-body pr.md                  # include PR-body checks (Reuse:, Dependency:, DEC-)
@@ -114,6 +115,7 @@ scripts/gates/run --only doc-refs                  # a single gate
 scripts/gates/run --list                           # gates in the selected workflow
 scripts/agents/sync                                # regenerate CLAUDE.md, .cursor/rules, …
 scripts/agents/sync --check                        # fail if generated files are stale or hand-edited
+git config core.hooksPath scripts/hooks            # once per clone: turn on the pre-commit hook (§8.6)
 ```
 
 Environment variables: `PR_BODY_FILE` (same as `--pr-body`), `GATES_BASE` (base ref to diff against; CI sets it to the PR target), `PERF_ENV` (enables the performance gate). The report is written to `.gates/report.md` with logs in `.gates/logs/` (gitignored).
@@ -122,11 +124,11 @@ Environment variables: `PR_BODY_FILE` (same as `--pr-body`), `GATES_BASE` (base 
 
 | Template (`ai-framework-template/`, ready-made) | Bootstrap workflow (agent, judgment) |
 |---|---|
-| Folders, doc templates, `AGENTS.md`, `.agents/` files, gate scripts, `sync`, PR template, GitHub Actions wrapper | Checks the folder is empty of application code; asks for the project name and replaces the placeholder |
+| Folders, doc templates, `AGENTS.md`, `.agents/` files, gate scripts, hooks, `sync`, PR template, GitHub Actions wrapper | Checks the folder is empty of application code; asks for the project name and replaces the placeholder |
 | This document at `docs/framework/FRAMEWORK.md`, with read guards so agents do not load it (§8.4) | Interviews the human; chooses the stack per area and builds the walking skeleton |
 | Tool adapters already generated (`CLAUDE.md`, `.claude/`, `.codex/`, `.cursor/`, Copilot) | Fills `ARCHITECTURE.md` and domain docs (no invented rules) |
 | `.gitignore` for `.gates/` and `.agents/runs/`; default areas `frontend` and `backend` | Chooses observability tooling; creates the observability module; adjusts the areas |
-| Placeholders: `{{PROJECT_NAME}}`, empty `stack.conf`, `gates_strict: false` | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, runs gates, turns on strict mode |
+| Placeholders: `{{PROJECT_NAME}}`, empty `stack.conf`, `gates_strict: false` | Chooses tools per stack, records choices as decisions, fills `stack.conf`, configures linters, adds CI language setup, turns on the pre-commit hook, runs gates, turns on strict mode |
 
 ### 2.5 What the human reviews
 
@@ -151,7 +153,7 @@ Each principle has a short reason. Rules derived from these live in §12.
 4. **Ask before, not during.** Before implementation, the agent asks about business rules, architecture, edge cases and acceptance criteria. Once the definition is approved, the workflow does not keep interrupting the human.
    *Why:* interruptions are expensive; ambiguity is cheapest to resolve up front.
 
-5. **Decide from evidence, never invent.** After approval, gaps are resolved by the Planner in *decide mode*, which inspects code, tests, domain docs, architecture, related stories and decisions, and chooses the safest, most reversible option. If evidence is insufficient to create a business rule, the gap becomes a **pending item that blocks automatic merge**.
+5. **Decide from evidence, never invent.** After approval, the Coder resolves gaps itself: it inspects code, tests, domain docs, architecture, related stories and decisions, chooses the safest, most reversible option and records the decision. If evidence is insufficient to create a business rule, the gap becomes a **pending item that blocks automatic merge**.
 
 6. **CI is mandatory for merge.** Human review focuses on rules, decisions, affected areas, risks and pending items.
 
@@ -166,7 +168,8 @@ Each principle has a short reason. Rules derived from these live in §12.
 10. **Everything that runs is observable.** Every entry point and every call to the outside world produces logs, metrics and traces, through a project-owned interface that does not depend on a vendor (§13).
    *Why:* agents and humans debug from telemetry; code without it cannot be operated or diagnosed, and a vendor lock-in in every file makes switching tools a rewrite.
 
-11. **Token economy is a design constraint.** Small files, unique names, short agent rules, TL;DRs and isolated sub-tasks exist partly because agent context is finite and attention degrades well before the limit.
+11. **Token economy is a design constraint.** One session does the work; a separate agent runs only to review it (§8.5). Small files, unique names, short agent rules and TL;DRs keep that session's context small.
+   *Why:* every extra agent re-reads the spec, docs and code, and attention degrades well before the context limit.
 
 ---
 
@@ -182,7 +185,7 @@ Requirements become **concrete examples and acceptance criteria** in plain langu
 
 ### TDD — tests genuinely drive and validate
 
-Write tests for the expected behavior, confirm they fail **for the intended reason**, implement until they pass, then simplify. Agents need not follow human TDD keystroke by keystroke, but tests must actually guide and validate the solution — not be written after the fact to match the code. In `/implement` a separate role (Tester) writes the tests to reduce bias.
+Write tests for the expected behavior, confirm they fail **for the intended reason**, implement until they pass, then simplify. Agents need not follow human TDD keystroke by keystroke, but tests must actually guide and validate the solution — not be written after the fact to match the code. The Coder writes both the tests and the code; gates, not a second agent, keep the tests honest (§9).
 
 ### Design patterns — tools, not requirements
 
@@ -216,29 +219,32 @@ flowchart TB
     W4["/bug-fix"]
     W5["/security-audit"]
   end
-  subgraph R[Roles]
-    R1[Planner]
-    R2[Tester]
-    R3[Builder]
-    R4[Reviewer]
-    R5[Refactorer]
+  subgraph R[Agents]
+    R1[Planner<br/>plans]
+    R2[Coder<br/>red → green → refactor]
+    R3[Reviewer<br/>separate agent]
+  end
+  subgraph K[Hooks — local, early feedback]
+    K1[On edit<br/>docs structure]
+    K2[On stop and commit<br/>docs · basics]
   end
   subgraph G[Gates — scripts, one entry point]
     G1[Basics<br/>build · unit]
-    G2[Behavior<br/>acceptance · trace]
+    G2[Behavior<br/>acceptance · trace · test-first]
     G3[Quality<br/>mutation · CRAP · DRY]
     G4[Security<br/>SAST · secrets · deps]
   end
   H[Human review → merge]
-  F --> D --> W --> R --> G --> H
+  F --> D --> W --> R --> K --> G --> H
 ```
 
 **How the layers relate**
 
 - **Foundations** decide *how code is written*. Mechanical rules become gates; judgment rules go to the AI reviewer.
 - **Living docs** decide *what gets built*. Story specs reference domain rules, affected modules and decisions.
-- **Workflows** take a request to a PR. They share docs, rules and gates; they differ in which roles run, in what order, and how deep. An **orchestrator** (the session that received the command) runs each workflow.
-- **Roles** are five agent personas, each spawned as a **separate agent** by the orchestrator and reused across workflows.
+- **Workflows** take a request to a PR. They share docs, rules and gates; they differ in depth.
+- **Agents:** the main session acts as the Planner or the Coder, depending on the workflow; only the Reviewer is a separate agent (§8.5).
+- **Hooks** run the gate checks early, while the agent edits (§8.6).
 - **Gates** are deterministic scripts behind one entry point. CI is a thin wrapper.
 - **Human review** reads a short summary, not the diff.
 
@@ -279,6 +285,7 @@ stateDiagram-v2
   in_progress --> implemented: gates green + review done
   in_progress --> pending: blocking pending item
   pending --> in_progress: human resolves
+  implemented --> in_progress: human review asks for changes
   implemented --> archived: lasting rules promoted to domain docs
   archived --> [*]
 ```
@@ -292,7 +299,7 @@ stateDiagram-v2
   | `docs/stories/archive/` | `implemented` / `archived` (history; not checked) |
 
   A script checks this, so "what is ready to build" is always just the contents of `backlog/`.
-- **Per-story workflow state** (current step, next role, loop round) lives in the spec itself, not in a global state file — a single global file conflicts as soon as two branches run in parallel.
+- **Per-story workflow state** (current step, loop round) lives in the spec itself, not in a global state file — a single global file conflicts as soon as two branches run in parallel.
 - Behavior statements are tagged **`ADDED` / `MODIFIED` / `REMOVED`** to distinguish desired behavior from current behavior.
 - After implementation, any lasting rule moves into the relevant domain doc and the spec moves to `docs/stories/archive/`. *Why:* otherwise `docs/stories/` becomes a pile of half-current documents.
 
@@ -364,20 +371,20 @@ scripts/
     lib.sh
     stack.conf                    # stack-specific gate commands (filled at bootstrap)
     checks/*.sh                   # framework checks (docs, refs, trace, diff rules…)
+  hooks/                          # thin wrappers around checks/: pre-edit, post-edit, stop, pre-commit
   agents/
     sync                          # generates tool adapters from AGENTS.md + .agents/
 .agents/
   config.md                       # frontmatter: models, thresholds, paths, regexes
-  orchestrator.md                 # how workflows are run; orchestrator model settings
   workflows/  bootstrap.md plan.md implement.md bug-fix.md security-audit.md
-  roles/      planner.md tester.md builder.md refactorer.md reviewer.md
+  roles/      planner.md coder.md reviewer.md
   skills/     load-context.md interview.md reuse-check.md tdd-loop.md record-decision.md draw-diagram.md security-audit/
   subtasks/   doc-drift-check.md
-  runs/                           # handoff logs per story/task (gitignored)
+  runs/                           # /security-audit outputs (gitignored)
 .github/
   pull_request_template.md        # human summary structure
   workflows/ci.yml                # thin CI wrapper (delete or replace if you use another CI)
-.claude/settings.json             # read guard: asks before an agent reads FRAMEWORK.md
+.claude/settings.json             # read guard for FRAMEWORK.md + hooks (§8.6)
 .cursorignore                     # read guard for Cursor
 # generated by scripts/agents/sync — never edit by hand:
 CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .github/copilot-instructions.md
@@ -386,7 +393,7 @@ CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .
 
 **Front-end and back-end are separate areas** sharing the same domain docs, architecture, workflows and gates. Tests are organized **by module** inside each area so a change to `payments` runs `payments` regression. Each area also has an **observability module** (path chosen at bootstrap, e.g. `backend/src/observability/`), the only place allowed to import telemetry vendor SDKs (§13).
 
-**Where the framework lives.** The complete design (this document) and the template are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,100 lines, agents are kept out of it by default (§8.4): everything they act on is already in `AGENTS.md`, `.agents/` and the project docs.
+**Where the framework lives.** The complete design (this document) and the template are published in the public framework repository, and every project also keeps a copy at `docs/framework/FRAMEWORK.md` so the rationale travels with the code. Because it is about 1,200 lines, agents are kept out of it by default (§8.4): everything they act on is already in `AGENTS.md`, `.agents/` and the project docs.
 
 ---
 
@@ -401,17 +408,19 @@ CLAUDE.md  .claude/commands/  .claude/agents/  .codex/agents/  .cursor/rules/  .
 
 Only rules that **tools cannot check**, written as short imperatives: workflow pointers, "never" rules, code, tests, observability and docs rules. Budget: 200 lines (+10% tolerance). *Why:* agents re-read it every turn; a rule a linter already enforces is wasted tokens. The budget was raised from 100 to 200 lines to make room for observability rules without dropping anything important.
 
+**The Coder is the default for any implementation.** `AGENTS.md` only says so and points to `/implement`. The steps live in the workflow file and the skills it uses: `load-context`, `reuse-check`, `tdd-loop`, `record-decision`. *Why:* details cost tokens only when they are needed.
+
 ### 8.3 Frontmatter for variables: models and their settings
 
-The orchestrator, every role and every subtask declare their model settings in frontmatter. Settings are **configurable per agent tool**, because each tool names models differently.
+Workflows, roles and subtasks declare their model settings in frontmatter. Settings are **configurable per agent tool**, because each tool names models differently.
 
 ```yaml
 ---
-name: refactorer
-kind: role                # orchestrator | role | skill | subtask | workflow
+name: coder
+kind: role                # role | skill | subtask | workflow
 tier: medium              # small | medium | large → resolved per tool in .agents/config.md
 effort: medium            # reasoning effort: low | medium | high (tool-specific values pass through)
-max_turns:                # optional cap on agent turns (Claude Code sub-agents; not the orchestrator)
+max_turns:                # optional cap on agent turns (Claude Code sub-agents only)
 model_claude:             # optional exact model for Claude Code; overrides the tier
 model_codex:              # optional exact model for Codex
 model_antigravity:        # optional: inherit | flash | pro
@@ -426,20 +435,19 @@ model_antigravity:        # optional: inherit | flash | pro
 | `codex_small` / `_medium` / `_large` | Model per tier for Codex |
 | `antigravity_small` / `_medium` / `_large` | Model tier for Antigravity (`flash`, `pro`, `inherit`) |
 | `effort_small` / `_medium` / `_large` | Default reasoning effort per tier |
-| `resume_roles` | `false` (default): every role run is a fresh agent. `true`: resume the role's previous agent where the tool supports it. Trade-offs in §8.5 |
 
 Resolution order for each tool: the file's `model_<tool>` → the tier's model for that tool → the tool's own default. Effort: the file's `effort` → the tier's default effort.
 
 What each tool receives from `sync`:
 
-| Tool | Orchestrator | Roles and subtasks |
+| Tool | Workflows (main session) | Roles and subtasks |
 |---|---|---|
 | Claude Code | `model` and `effort` in each `.claude/commands/<workflow>.md` | `.claude/agents/<role>.md` with `model`, `effort`, `maxTurns` |
-| Codex | Model of the main session (chosen when you start Codex) | `.codex/agents/<role>.toml` with `model`, `model_reasoning_effort`, `developer_instructions` |
-| Antigravity (opt-in) | `.agents/agents/orchestrator.md` selectable as main agent | `.agents/agents/<role>.md` with `model` tier |
-| Cursor, Copilot, others | Session model | Not supported: roles run sequentially (§8.5) |
+| Codex | Session model | `.codex/agents/<role>.toml` with `model`, `model_reasoning_effort`, `developer_instructions` |
+| Antigravity (opt-in) | Session model | `.agents/agents/<role>.md` with `model` tier |
+| Cursor, Copilot, others | Session model | Not supported (§8.5) |
 
-Empty values are omitted, so the tool's default applies.
+`/implement` and `/bug-fix` use the Coder's settings (medium tier). *Why:* a large model writing all the code would cancel part of the token savings. Where the table says "session model", choose a medium model yourself.
 
 ### 8.4 Keeping agents out of the full framework document
 
@@ -453,90 +461,139 @@ Reading `docs/framework/FRAMEWORK.md` costs thousands of tokens and agents do no
 
 Tools without an ignore mechanism rely on the `AGENTS.md` rule. Terminal commands can bypass tool-level guards; the rule still applies to them.
 
-### 8.5 Orchestrator, separate agents and handoffs
+### 8.5 Main session and Reviewer
 
-**The orchestrator** is the session that receives a workflow command (`/plan`, `/implement`, `/bug-fix`). It:
+**One session does the work.** It acts as the **Planner** in `/plan` and as the **Coder** in `/implement` and `/bug-fix`, without spawning them. If a human asks for an implementation to run in a separate agent, the Coder is the agent to pick; `sync` generates it like any other role.
 
-- reads the story spec and the workflow file;
-- **spawns each role as a separate agent**, giving it only its role file, the story spec, the handoff reports so far and the files it needs — never the orchestrator's own reasoning;
-- collects each role's **handoff report**, decides the next step, and routes send-backs;
-- records progress in the story spec's `state` (step, next role, round) and appends reports to `.agents/runs/<id>.md` (gitignored; the PR summary is the durable record);
-- **never writes production code, tests or docs itself.**
+Separate agents run only for the review:
 
-| Tool | How roles become separate agents |
+| Separate agent | When | Why |
+|---|---|---|
+| Reviewer | Before the PR, and again after P0/P1 findings are fixed | Fresh eyes on code the session wrote itself |
+| `doc-drift-check` (small model) | During the review | Keeps the large model's context clean (§14.5) |
+
+The framework spawns no other agents. The exception is `/security-audit`, whose vendored skill runs its own agents when a human asks for an audit. *Why:* every agent re-reads the spec, docs and code, and every handoff adds a round.
+
+- **Inputs.** The Reviewer gets its role file, the diff, the story spec and the gate report, never the session's own reasoning. *Why:* it would pass on the session's blind spots.
+- **Always fresh.** A second review is a new agent, not a resumed one. *Why:* small, predictable context that works in every tool.
+- **Blocked.** The Reviewer cannot talk to the human. It returns `status: blocked`, and the session asks the human.
+
+| Tool | How the Reviewer runs |
 |---|---|
-| Claude Code | Subagents generated in `.claude/agents/`; the workflow command runs as the orchestrator |
-| Codex | Custom agents in `.codex/agents/`; Codex delegates when `AGENTS.md` or the workflow asks for it |
-| Antigravity | Custom subagents in `.agents/agents/` invoked by the main agent (opt-in adapter) |
-| Tools without sub-agents | The orchestrator runs each role itself in a **new chat or cleared context** with only that role's inputs, and notes this in the PR. Independence is weaker |
+| Claude Code | Subagent in `.claude/agents/` |
+| Codex | Custom agent in `.codex/agents/` |
+| Antigravity | Custom subagent in `.agents/agents/` (opt-in adapter) |
+| Tools without sub-agents | A **new chat or cleared context**, noted in the PR |
 
-**Sub-agents cannot talk to the human.** A role that cannot continue returns `status: blocked` and names who can unblock it (`blocked_on`):
-- `planner` — a gap in the spec or a business-rule question. The orchestrator spawns the Planner in decide mode. Without evidence, it records a pending item and continues with the safest reversible option instead of interrupting the human after approval (principle 4).
-- `human` — something only a human can answer (access, credentials, an external fact). The orchestrator asks and runs the role again with the answer.
-
-The one exception is `/plan`: the Planner runs in the main session, because the interview is interactive. The one-time bootstrap is not orchestrated at all: it runs in a single session and may create code, config and CI files.
-
-**Handoff report** — every role ends with the same block:
+**Handoff report** — the Reviewer always ends with the same block:
 
 ```markdown
-## <role> · round <n>
-status: done | blocked | send-back
-did: <what changed>
+## reviewer · round <n>
+status: done | blocked
+did: <what was reviewed>
 why: <reasons, decisions, evidence>
 files: <paths>
 commands: <command> → <result>
-shortcuts: <deliberate simplifications, and why>
-open: <questions, risks, pending items>
-next: <suggested role> — <reason>
-blocked_on: <planner | human>   (only when status is blocked)
+shortcuts: <what was not checked, and why>
+open: <findings, questions, risks, pending items>
+next: <suggested step> — <reason>
+blocked_on: <what the human must answer>   (only when status is blocked)
 ```
 
-**Send-backs and rounds.** Any role can return `status: send-back` naming the role that must act (for example the Refactorer sending the Tester back because tests are too weak). The orchestrator increments the story's `round` and restarts the flow from that role, passing the full handoff log. Reviewer P0/P1 findings are routed the same way (tests → Tester, behavior → Builder, structure → Refactorer, docs or rules → Planner) and end with a fresh Reviewer. One counter, `loop_max_rounds`, covers send-backs, gate rounds and review rounds together; at the limit, everything still open becomes a pending item. Without a story spec (a bug fix without one), the round is kept on the first line of `.agents/runs/<task-id>.md`.
+**Instruction-driven, not a state machine.** The session follows `AGENTS.md` and the workflow files, so it can deviate. The round limit, the state in the spec, the hooks and the gates limit the damage.
 
-**Fresh or resumed agents on restart (`resume_roles`).** When the flow returns to a role (a send-back or a gate retry), the orchestrator either spawns a **fresh agent** that receives the accumulated handoff log (`resume_roles: false`, **the default**) or **resumes the role's previous agent** where the tool supports it (`resume_roles: true`: Claude Code agent IDs, Codex agent threads, Antigravity conversation IDs).
+### 8.6 Hooks
 
-| | Fresh agent + handoff log (default) | Resumed agent |
-|---|---|---|
-| Independence | High: re-reads the criteria without its earlier blind spots | Low: keeps the mental model that produced the problem |
-| What it knows | Only what was written down: spec, handoff reports, files | Everything it did before, including dead ends and quirks |
-| Context size | Small and predictable every round | Grows every round; quality degrades as context fills |
-| Token cost | Re-reads spec, files and log each round | No re-reading, but the whole earlier conversation is carried; cheaper for short histories, often costlier for long ones |
-| Portability | Every tool, including those without sub-agents | Claude Code, Codex and Antigravity only, each slightly differently |
-| Robustness | Survives crashes and new sessions (log is on disk) | A lost session or killed agent cannot be resumed; falls back to fresh |
-| Auditability | Everything passed between agents is written down | Part of the reasoning lives only in the agent's memory |
+Hooks are a deterministic layer between the agent's instructions and the gates in CI. *Why:* instructions can be ignored, and CI answers late; a hook answers at the moment of the edit.
 
-**Why fresh is the default:** the typical send-back exists because a role missed something (for example weak tests). A resumed agent carries the same assumptions that caused the miss; a fresh one reads the criteria plus the note that triggered the send-back. **When resuming helps:** long, exploratory work where re-discovering context is expensive, or quick fixes of an agent's own small findings. Either way, a fresh agent is only as good as the handoff log, which is why the `why`, `shortcuts` and `open` fields are mandatory.
+```mermaid
+flowchart LR
+  I[Instructions<br/>AGENTS.md · skills] --> K[Hooks<br/>local, immediate]
+  K --> C[Gates in CI<br/>decide the merge]
+  S[scripts/gates/checks/] -. same checks .-> K
+  S -. same checks .-> C
+```
 
-**Instruction-driven, not a state machine.** Orchestration is carried out by the agent following the workflow file. That is portable and needs no extra software, but the model can deviate; the round counter, the state in the spec and the gates limit the damage. If fully deterministic control flow is ever needed, the same role files and handoff format can be driven by a script calling headless CLIs, or by an SDK (Claude Agent SDK, Antigravity SDK, LangGraph), without changing the roles.
+**Hooks never duplicate gate logic.** The scripts in `scripts/hooks/` are thin wrappers that call the checks in `scripts/gates/checks/`; the docs checks accept a single file for this. *Why:* each rule lives in one place.
+
+| Script | Runs on | Checks | On failure |
+|---|---|---|---|
+| `pre-edit` | Claude Code `PreToolUse`, file writes and edits | New `.md` file under `docs/` in the wrong place or with the wrong name (`docs-structure`); generated adapter files (`agents-sync`); `docs/framework/FRAMEWORK.md` | Blocks the edit and says where the change belongs |
+| `post-edit` | Claude Code `PostToolUse`, edits to docs | The edited file only: `docs-structure` (including status vs. folder), `docs-size`, `doc-refs` | Returns the errors to the agent |
+| `stop` | Claude Code `Stop` | Docs gates, including `mermaid`; basic gates if code changed | Blocks the stop and returns the report |
+| `pre-commit` | Git, with any tool | Same as `stop` | Rejects the commit |
+
+**Allowed places for new docs:**
+
+| Folder | File name |
+|---|---|
+| `docs/domain/` | `<context>.md` |
+| `docs/decisions/` | `DEC-NNN-slug.md` |
+| `docs/stories/`, and its `backlog/` and `archive/` | `ST-NNN-slug.md` |
+| `docs/engineering/` | Any `.md` |
+
+The template's own files (`README.md`, `_template.md`, `docs/framework/FRAMEWORK.md`) are also valid.
+
+**Rules**
+
+- **The `stop` hook cannot loop.** It blocks once per turn (`stop_hook_active`) and skips when nothing changed since its last pass. *Why:* `Stop` fires at the end of every agent turn, including when the agent only asks a question.
+- **Tests-only commits skip the basic gates in `pre-commit`.** *Why:* the tests are meant to fail at that point (§9).
+- **Mermaid runs in `stop` and `pre-commit`, not on every edit.** *Why:* `mmdc` may be slow.
+- **Planning is not enforced by hooks.** The agent suggests `/plan` for big changes (§10.3). *Why:* small changes should stay cheap.
+
+**Wiring.** Claude Code hooks live in `.claude/settings.json`. Tools without hooks rely on the Git hook, which each clone turns on once with `git config core.hooksPath scripts/hooks`.
+
+**Limitations.** Shell commands bypass the write and edit hooks. Hooks are local: they can be skipped (`git commit --no-verify`), disabled or never turned on, and a hook that crashes does not block. Hooks give fast feedback and early blocking; **the gates in CI decide the merge**.
 
 ---
 
 ## 9. Roles
 
-Seven roles from the first design (specifier, unit test author, implementer, hardener, behavior QA, code reviewer, decision agent) were merged into four once gates became scripts. A fifth, the **Refactorer**, gives the refactor step of red → green → refactor its own fresh pair of eyes. Every role runs as a **separate agent** spawned by the orchestrator (§8.5).
+There are three roles. Only the Reviewer runs as a separate agent. *History:* up to v1.5, three roles shared the Coder's work, each as a separate agent; they were merged to save tokens (D-63).
 
-| Role | Absorbs | Default tier | May change | Must not change |
+| Role | Runs as | Default tier | May change | Must not change |
 |---|---|---|---|---|
-| **Planner** | Specifier, decision agent, root-cause analyst | large | Docs, diagrams, story specs, decision records | Production code, tests |
-| **Tester** | Unit test author, behavior QA, hardener's test work | medium | Tests, test fixtures, fakes | Production code; existing test assertions without a `DEC-` |
-| **Builder** | Implementer | medium | Production code | Tests' assertions; business rules |
-| **Refactorer** | Hardener's refactoring | medium | Production code structure (behavior unchanged) | Tests; behavior; public interfaces beyond the story; dependencies |
-| **Reviewer** | Code reviewer | large (fresh context) | PR summary, review report | Code, tests, docs |
+| **Planner** | Main session, in `/plan` | large | Docs, diagrams, story specs, decision records | Production code, tests |
+| **Coder** | Main session, in `/implement` and `/bug-fix` | medium | Production code, tests, docs, decision records, story status, PR summary | Existing test assertions without a `DEC-`; business rules without evidence |
+| **Reviewer** | Separate agent, always in a fresh context | large | Review report | Code, tests, docs |
 
-The orchestrator (§8.5) is not a role: it coordinates and changes only the story spec's status and `state`.
+### Implementation loop
 
-**Key properties**
+For each criterion in the spec, the Coder runs:
 
-- **Tester ≠ Builder** keeps the independence that motivated a separate test author: the author of the code does not write its tests.
-- The Tester writes tests **before** code from criteria (black-box), then adds tests to **kill surviving mutants** reported by the mutation tool. Its later work is driven by tool output, not opinion — which ends the "pedantic hardener" problem.
-- The Builder makes it pass and hands off with a report of what it did, why, and which shortcuts it took deliberately. **It does not refactor.**
-- **The Refactorer** reviews the Builder's work with fresh eyes and does one of three things:
-  1. **Refactor** — improve structure without changing behavior: remove duplicated knowledge, rename to glossary terms, reduce nesting and complexity, shape deep modules, align with existing patterns, delete dead code. Build, tests and mutation score must stay green; one commit, separate from behavior changes.
-  2. **Send back to the Tester** — when code is too simplistic *in behavior* (hard-coded values, missing branches) and still passes, the tests are weak. Refactoring cannot fix that, so the flow restarts at the Tester with the Refactorer's note.
-  3. **No changes** — a valid and encouraged result.
-  It never adds abstractions "for the future", never touches tests, never adds dependencies, and net line growth needs a one-line reason.
-- The Reviewer always runs in a **fresh context** and delegates the doc-drift check to a small-model subtask so the large model's context is not polluted.
-- **Observability duties:** the Planner fills the story spec's Observability section; the Tester asserts telemetry for entry points using the fake telemetry adapter; the Builder emits telemetry only through the observability module; the Reviewer flags entry points or outbound calls without telemetry (§13).
+1. **Red.** Write the tests, named with the criterion ID. Confirm they fail for the intended reason. Commit only the tests.
+2. **Green.** Search for something to reuse, then write the simplest code that passes. Commit.
+3. **Refactor.** Improve the structure without changing behavior: remove duplicated knowledge, rename to glossary terms, reduce nesting, delete dead code. Commit separately. **"No changes" is a valid and encouraged result.**
+
+| Rule | Enforced by | Why |
+|---|---|---|
+| Tests come before code | `test-first` | Tests written afterwards tend to match the code, not the criterion |
+| Existing test assertions change only with a `DEC-` | `test-edits` | Tests guard behavior |
+| Surviving mutants are killed with new tests | `mutation` | A surviving mutant is behavior that no test checks |
+| Code that passes only because a test is weak gets a new failing test first | `mutation` + Reviewer | Refactoring cannot fix a weak test |
+| No abstractions "for the future" | Reviewer | Less code |
+| No new dependency without the `Dependency:` line | `pr-lines` | Each dependency has a lasting cost |
+| Refactoring does not touch tests, dependencies or public interfaces beyond the story | `test-edits` + Reviewer | Structure changes must be safe to trust |
+| Net line growth while refactoring needs a one-line reason | Reviewer | Refactoring should usually shrink code |
+| Telemetry goes only through the observability module | `observability` | No vendor lock-in (§13) |
+
+### Independence comes from gates, not from separate agents
+
+The Coder writes the tests, the code and the decisions. **This is a trade-off:** a second agent would not share its blind spots, but it costs a full re-read of the context on every handoff. These gates replace it:
+
+| Gate | What it prevents |
+|---|---|
+| `test-first` | Writing the code first and fitting the tests to it |
+| `test-edits` | Changing existing tests to make them pass |
+| `mutation` | Tests that run the code but check nothing |
+| `traceability` | Criteria without a test |
+| `skipped-tests` | Switching tests off |
+
+**How `test-first` works.** For each criterion ID, the first commit on the branch that adds the ID to a test file must contain no production code, and a later commit must change production code. In `/bug-fix`, the same rule applies to the regression test. Stubs needed to compile can be committed before the tests. A criterion that existing code already meets needs an `EX-` exception.
+
+*Why commit order:* it is the simplest proof that CI can repeat. A recorded failing run was rejected, because an agent can fabricate the record and local logs never reach CI. *Limit:* it proves the order of commits, not that the test was seen failing.
+
+**Observability duties:** the Planner fills the spec's Observability section; the Coder emits telemetry through the observability module and asserts it with the fake adapter; the Reviewer flags entry points or outbound calls without telemetry (§13).
 
 ---
 
@@ -544,14 +601,12 @@ The orchestrator (§8.5) is not a role: it coordinates and changes only the stor
 
 ### 10.1 Summary
 
-| Workflow | Roles, in order | Gates | Story spec |
+| Workflow | Who does the work | Gates | Story spec |
 |---|---|---|---|
-| `/plan` | Planner (+ Reviewer optional) | Doc checks + observability | Writes it; approved specs go to `backlog/` |
-| `/implement` | Tester → Builder → Refactorer ⇄ gates → Reviewer | All, expensive ones selected by impact | Required: taken from `backlog/` (runs the `/plan` interview first if missing) |
-| `/bug-fix` | Planner (root cause) → Tester → Builder ⇄ gates → Reviewer (Refactorer only when a structural gate fails) | All, plus regression test | Optional; bug report in PR |
-| `/security-audit` | Standalone (not orchestrated; uses the vendored skill's own parent/hunter/verifier flow) | None (read-only; runs the skill's `.cjs` validators) | None; `confirmed` findings feed into `/bug-fix` or `/plan` |
-
-All roles run as separate agents; the orchestrator moves work between them through handoff reports (§8.5).
+| `/plan` | Planner | Doc checks + observability | Writes it; approved specs go to `backlog/` |
+| `/implement` | Coder (implementation loop) → Reviewer | All, expensive ones selected by impact | Taken from `backlog/`; not needed for small changes |
+| `/bug-fix` | Coder (root cause, then implementation loop) → Reviewer | All, plus regression test | Optional; bug report in PR |
+| `/security-audit` | Standalone (the vendored skill's own parent/hunter/verifier flow) | None (read-only; runs the skill's `.cjs` validators) | None; `confirmed` findings feed into `/bug-fix` or `/plan` |
 
 The workflows are **distinct**, not one workflow with steps removed. They share docs, criteria format, rules and gates.
 
@@ -565,51 +620,50 @@ The workflows are **distinct**, not one workflow with steps removed. They share 
 5. Record decisions with evidence (skill `record-decision`); draw diagrams (skill `draw-diagram`).
 6. Run doc gates. Status → `proposed`. Human approves → status `approved` and the spec moves to `docs/stories/backlog/`.
 
-**`/implement`**
-1. Preflight: baseline gates green, or log discovered defects as pending items.
-2. Take the story spec from `docs/stories/backlog/` (no ID given: list the backlog and ask which). Move it to `docs/stories/` and set `in_progress`. If no spec exists or it has a relevant gap: run `/plan` steps 1–4 first.
-3. Impact: `scripts/gates/run` computes changed modules from the diff; this selects module regression and expensive gates.
-4. **Tester** writes acceptance and unit tests named with criterion IDs (plus telemetry assertions); confirms they fail for the intended reason.
-5. **Builder** writes the simplest code that passes (reuse first); commits at the first green milestone; hands off with what it did, why, and its deliberate shortcuts.
-6. **Refactorer** refactors, sends back to the Tester (weak tests → back to step 4, new round), or reports no changes.
-7. **Gate loop**, routing findings: surviving mutants and coverage gaps → Tester; behavior, lint and security findings → Builder; CRAP, duplication and size → Refactorer. Stop when no P0/P1 remains or after `loop_max_rounds` (proposed 3, counting send-backs too); leftovers become pending items.
-8. Promote lasting rules to domain docs; update `ARCHITECTURE.md` if structure changed.
-9. **Reviewer** (fresh context) reviews; doc-drift subtask runs; PR summary written.
-10. Status → `implemented` (or `pending`).
+**`/implement`** — one Coder, tests first
+1. Take the story spec from `docs/stories/backlog/` (no ID given: list the backlog and ask which). Move it to `docs/stories/`, then set `in_progress`. No approved spec: see §10.3.
+2. Check that the baseline gates are green, or log discovered defects as pending items.
+3. Run the **implementation loop** for each criterion (§9, skill `tdd-loop`).
+4. **Gate loop:** run `scripts/gates/run`, which selects module regression and expensive gates from the diff. The Coder fixes the findings. Stop when no P0/P1 remains.
+5. Promote lasting rules to domain docs; update `ARCHITECTURE.md` if structure changed.
+6. **Reviewer** (fresh context) reviews. The Coder fixes P0/P1 findings, runs the gates again and asks for a new review.
+7. Write the PR summary and include the Reviewer's report as returned.
+8. Status → `implemented` (or `pending` if a pending item is open).
+
+`loop_max_rounds` (proposed 3) counts gate rounds and review rounds together. At the limit, everything still open becomes a pending item. The count lives in the spec's `state`; without a spec, the Coder keeps it and reports it in the PR summary.
 
 ```mermaid
 flowchart LR
-  T[Tester] --> B[Builder] --> RF[Refactorer]
-  RF -->|weak tests: send-back| T
+  R[Red<br/>failing tests] --> GR[Green<br/>simplest code] --> RF[Refactor<br/>or no changes]
+  RF -->|next criterion| R
   RF --> G{Gates}
-  G -->|mutants| T
-  G -->|behavior, lint, security| B
-  G -->|CRAP, duplication, size| RF
+  G -->|findings: Coder fixes| R
   G -->|no P0/P1| RV[Reviewer]
+  RV -->|P0/P1 findings| R
+  RV -->|no P0/P1| PR[PR summary]
 ```
 
-**`/bug-fix`** — understand the system like `/implement`
-1. Preflight.
-2. **Planner** reproduces, reads logs/traces/architecture, finds the root cause. Checks whether the docs or the code was wrong; if unclear, records a discrepancy (§11.3) instead of choosing.
-3. **Tester** writes a regression test that fails for the bug's reason (acceptance-level if behavioral, unit-level if internal).
-4. **Builder** applies the minimal fix. If telemetry could not show this bug, add the missing log, metric or span as part of the fix. If the fix reveals the root cause was wrong, it sends back to the Planner.
-5. Run **all** gates (mutation incremental on changed code; perf only if a comparable environment exists), routing findings as in `/implement`. **The Refactorer runs only if a structural gate (CRAP, duplication, size) fails**, limited to the code the fix touched — bug fixes stay minimal.
-6. **Reviewer**; PR summary includes root cause, why the fix is minimal, and the signal added.
+**`/bug-fix`** — the Coder understands the system before changing it
+1. Check that the baseline gates are green, as in `/implement`.
+2. Reproduce the bug, read logs/traces/architecture and find the root cause. Check whether the docs or the code was wrong; if unclear, record a discrepancy (§11.3) instead of choosing.
+3. Write a regression test that fails for the bug's reason (acceptance-level if behavioral, unit-level if internal) and commit it.
+4. Apply the minimal fix. If telemetry could not show this bug, add the missing log, metric or span as part of the fix. If the fix shows that the root cause was wrong, go back to step 2.
+5. Run **all** gates (mutation incremental on changed code; perf only if a comparable environment exists) and fix the findings. **Refactor only if a structural gate (CRAP, duplication, size) fails**, limited to the code the fix touched. *Why:* bug fixes stay minimal.
+6. **Reviewer**; the PR summary includes root cause, why the fix is minimal, and the signal added.
 
 ```mermaid
 flowchart LR
-  P[Planner<br/>root cause] --> T[Tester<br/>failing regression test]
-  T --> B[Builder<br/>minimal fix]
+  P[Find<br/>root cause] --> T[Failing<br/>regression test]
+  T --> B[Minimal fix]
   B -->|root cause wrong| P
   B --> G{All gates}
-  G -->|mutants| T
-  G -->|behavior, lint, security| B
-  G -->|structural only| RF[Refactorer<br/>touched code]
+  G -->|behavior, mutants, security| T
+  G -->|structural only| RF[Refactor<br/>touched code]
   RF --> G
   G -->|no P0/P1| RV[Reviewer]
 ```
 
-**`/security-audit`** — on-demand, read-only security review or full codebase audit (backed by Cloudflare's vendored `.agents/skills/security-audit/SKILL.md`, `orchestrated: false`):
+**`/security-audit`** — on-demand, read-only security review or full codebase audit (backed by Cloudflare's vendored `.agents/skills/security-audit/SKILL.md`):
 - **Not a per-PR gate.** Fast deterministic security checks (`SAST`, secrets, dependency audit) cover PRs in `scripts/gates/run`. Run `/security-audit` **pre-release**, after **high-risk changes** (authn/authz, crypto, payments, multi-tenancy, new external integrations, LLM features, trust-boundary changes in `ARCHITECTURE.md`), and on a **periodic cadence** (monthly or quarterly).
 - **Two modes:** *guidance mode* (default — security questions, focused review, triage; writes no files) and *full audit mode* (6-phase reconnaissance, coverage-led hunting, fresh independent verification, schema-validated `findings.json`, and reporting, with `quick`, `standard` or `deep` profiles and optional scoped paths).
 - **Outputs stay outside Git** (`~/security-audit-skill/<repo-name>/run-<N>`, or gitignored `.agents/runs/security-audit/`).
@@ -620,14 +674,17 @@ flowchart LR
 
 - The request describes a defect → `/bug-fix`.
 - The request asks to think, research, decide or document → `/plan`.
-- The request asks to build something → `/implement` (which runs the `/plan` interview first when no approved spec exists).
+- The request asks to build something → `/implement`:
+  - an approved spec exists → use it;
+  - no spec and the change is small → implement it directly;
+  - no spec and the change looks big → suggest `/plan` first. **The human decides; planning is never mandatory.** *Why:* a spec pays off when a change is big enough to need one; for a small change it is only cost.
 - The request asks for a security review or audit → `/security-audit`.
 
 The agent states its choice in one line; the human can override.
 
 ### 10.4 Bootstrap workflow (one time)
 
-Bootstrap runs in a single session, right after a new project is created from the template, and is not orchestrated. It supports **brand-new projects only** (D-61): if the folder already holds application code, the agent stops and says so.
+Bootstrap runs in a single session, right after a new project is created from the template. It supports **brand-new projects only** (D-61): if the folder already holds application code, the agent stops and says so.
 
 ```mermaid
 flowchart TD
@@ -645,7 +702,7 @@ flowchart TD
 2. **Stack per area:** ask for preferences (language, framework, database, hosting). If there are none, propose 2–3 options with trade-offs. Selection criteria, in order: fits the needs; mainstream and boring; **mature deterministic tooling for every gate** (a language without usable mutation or CRAP tooling weakens the framework); least code to write. Record as a decision. Confirm the areas (add or remove `frontend`/`backend`).
 3. **Observability tooling:** where logs, metrics and traces go, or "OpenTelemetry now, backend later". Record as a decision.
 4. **Walking skeleton:** per area, the official minimal project setup, one health/hello entry point that goes end to end through the observability module (log, metric, span), one unit test, one acceptance test. **No business features.**
-5. **Docs, tools and gates:** fill the docs, choose and configure tools for every gate (recorded as a decision), add CI language setup, run `sync`, get the gates green and set `gates_strict: true`.
+5. **Docs, tools and gates:** fill the docs, choose and configure tools for every gate (recorded as a decision), add CI language setup, run `sync`, turn on the pre-commit hook (§8.6), get the gates green and set `gates_strict: true`.
 
 ### 10.5 Shared skills (six + vendored security-audit)
 
@@ -654,7 +711,7 @@ flowchart TD
 | `load-context` | Read the minimum: TL;DRs first, then the detail of affected contexts/modules |
 | `interview` | Ask only what docs and code cannot answer; one question at a time; record answers in the spec |
 | `reuse-check` | Search repo, stdlib, existing deps before writing; output the `Reuse:` line |
-| `tdd-loop` | Red (fails for the right reason) → green → simplify |
+| `tdd-loop` | The whole implementation loop (§9): red → green → refactor, the commits for each step, and fixing gate findings |
 | `record-decision` | Write a `DEC-` record with options, evidence, reversibility, validation |
 | `draw-diagram` | Mermaid conventions per diagram type |
 | `security-audit/` | Vendored Cloudflare `security-audit-skill` (MIT, pinned commit in `UPSTREAM.md`): playbooks, schemas and `.cjs` validators used by `/security-audit` |
@@ -671,7 +728,7 @@ Plus one subtask: `doc-drift-check` (small model).
 
 ### 11.2 Agent-made decisions
 
-When a gap appears after approval, the Planner in decide mode consults existing sources and picks the **safest, most reversible** option. Every agent decision is listed in the PR summary. If no option is supported by evidence and a *new business rule* would be needed, it becomes a **pending item**.
+When a gap appears after approval, the Coder consults existing sources, picks the **safest, most reversible** option and records it (skill `record-decision`). Every agent decision is listed in the PR summary. If no option is supported by evidence and a *new business rule* would be needed, it becomes a **pending item**.
 
 ### 11.3 Code–doc discrepancies
 
@@ -777,6 +834,7 @@ Thresholds marked *(proposed)* are defaults awaiting confirmation; all live in `
 |---|---|---|
 | One headless command per check | P1 | Template + CI |
 | Tests assert observable outcomes via public interfaces | P1 | Mutation + reviewer |
+| Tests committed before the code they cover (story criteria and bug fixes) | P1 | Script (`test-first`) |
 | Mutation score on changed code above threshold | P1 | Tool |
 | Bug fixes include a regression test | P1 | Script + reviewer |
 | Fakes for external I/O are named classes | P3 | Reviewer |
@@ -853,9 +911,9 @@ flowchart LR
 | Vendor telemetry SDKs imported only inside the observability module | P1 | `observability` gate |
 | Observability module exists in each configured area | P1 | `observability` gate |
 | Story specs (approved and later) have a filled Observability section | P1 | `observability` gate |
-| Every entry point: start/end/error logs, RED metrics, a span | P1 | Tester (fake telemetry tests) + reviewer |
+| Every entry point: start/end/error logs, RED metrics, a span | P1 | Fake telemetry tests + reviewer |
 | Every outbound call: a span, duration and error metrics, error log | P1 | Reviewer |
-| Business metrics named in the spec are emitted and tested | P1 | Tester + reviewer |
+| Business metrics named in the spec are emitted and tested | P1 | Fake telemetry tests + reviewer |
 | Bounded metric label cardinality | P1 | Reviewer |
 | Log field and naming conventions | P2 | Reviewer (fake telemetry tests where useful) |
 | Bug fix: add the signal that would have shown the bug | P2 | Reviewer |
@@ -877,6 +935,7 @@ flowchart LR
 - **One entry point:** `scripts/gates/run`. The same command runs locally, inside agent sessions and in CI.
 - **CI-agnostic:** CI (GitHub Actions initially) is a thin wrapper — checkout, setup, run. Switching CI rewrites only the wrapper.
 - **Impact-selected:** changed files and modules are exported to every gate (`CHANGED_FILES`, `CHANGED_MODULES`) so expensive tools run incrementally.
+- **Hooks run some of these checks earlier**, on the developer's machine (§8.6). CI still decides the merge.
 
 ### 14.2 Gate catalogue
 
@@ -892,8 +951,9 @@ flowchart LR
 | Architecture | module dependency rules | Stack command | e.g. dependency-cruiser for JS/TS |
 | Security | SAST, secrets, dependency audit | Stack command | e.g. CodeQL/Semgrep, Gitleaks, ecosystem audit |
 | Performance | perf | Stack command | Only when `PERF_ENV` names a comparable environment with a baseline |
-| Framework | docs-structure, docs-size, doc-refs, mermaid | Script | Every workflow. docs-structure also checks that story status matches its folder (`backlog/` = approved) |
+| Framework | docs-structure, docs-size, doc-refs, mermaid | Script | Every workflow. docs-structure also checks that docs sit in an allowed folder with a valid name (§8.6) and that story status matches its folder (`backlog/` = approved) |
 | Framework | file-size, test-edits, skipped-tests | Script | Diff/code rules |
+| Framework | test-first | Script | Tests committed before code (§9): story criteria and `/bug-fix` regression tests. Needs the branch's commits, so squash only when merging |
 | Framework | pr-lines (`Reuse:`, `Dependency:`) | Script | When a PR body is provided |
 | Framework | regression-test | Script | `/bug-fix` only |
 | Framework | pending-items | Script | Every workflow, when a PR body is provided: the "Pending items" section must say `none` |
@@ -904,9 +964,11 @@ flowchart LR
 
 | Workflow | Gates |
 |---|---|
-| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync, pending-items. If the diff touches anything outside `docs/`, `ARCHITECTURE.md` or `README.md`, the runner uses the `/implement` set instead, so a PR cannot skip code gates by declaring itself a plan |
-| `/implement` | everything except regression-test |
+| `/plan` | docs-structure, docs-size, doc-refs, mermaid, observability, agents-sync, pending-items. If the diff touches anything outside `docs/`, `ARCHITECTURE.md` or `README.md`, the runner uses the `implement` set instead, so a PR cannot skip code gates by declaring itself a plan |
+| `/implement` (the default) | everything except regression-test |
 | `/bug-fix` | everything, plus regression-test |
+
+`--workflow` accepts `plan`, `implement`, `bug-fix` and `auto`. `auto` reads `Workflow: <name>` from the PR body and uses `implement` when it finds none.
 
 ### 14.4 Unconfigured gates and strict mode
 
@@ -927,7 +989,7 @@ SonarQube (quality, coverage, duplication, new-code focus), Stryker (incremental
 
 - **Tests are organized by module** inside each area; a change runs the affected modules' regression.
 - **Existing tests are behavior guardians.** They are not changed to make CI pass. An intentional rule change may update them only with a linked decision, highlighted in the summary. Deterministically: in an existing test file, *added* lines are fine; *removed or changed* lines, renames and deletions need a decision ID listed under "## Tests changed" in the PR body (or a `Tests-changed: DEC-<n>` commit trailer), and that decision record must exist. A `DEC-` mentioned anywhere else does not count.
-- **Acceptance without Cucumber:** criteria are Given/When/Then examples in the story spec; the Tester writes ordinary acceptance tests whose name or tag contains the criterion ID (`ST-012-AC3`).
+- **Acceptance without Cucumber:** criteria are Given/When/Then examples in the story spec; the Coder writes ordinary acceptance tests whose name or tag contains the criterion ID (`ST-012-AC3`).
 - **Traceability gate:** for every story spec in `in_progress` or `implemented`, each criterion ID must appear in at least one test file. A bug fix without a story spec has no criteria to trace.
 - **Regression tests for bugs:** `/bug-fix` must add a test; the reviewer checks it fails without the fix.
 - **Telemetry is tested:** using the fake telemetry adapter, tests for entry points assert the expected logs, metrics and spans; business metrics named in the spec are asserted too.
@@ -937,7 +999,7 @@ SonarQube (quality, coverage, duplication, new-code focus), Stryker (incremental
 
 ## 16. Human review
 
-The PR template (`.github/pull_request_template.md`) defines the summary. In order:
+The PR template (`.github/pull_request_template.md`) defines the summary. The Coder (or the Planner, for `/plan`) writes it and includes the Reviewer's report as returned. In order:
 
 1. **TL;DR** (≤ 5 lines)
 2. **Pending items** — block automatic merge if any (enforced by the `pending-items` gate)
@@ -947,9 +1009,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 6. Tests changed (existing assertions) with decision links
 7. `Reuse:` and `Dependency:` lines
 8. Observability added (logs, metrics, spans, alerts)
-9. Agent flow: rounds used, send-backs, Refactorer decision
+9. Agent flow: rounds used and refactor outcome
 10. Risks and affected modules · diff size
-11. Gate report (generated) and doc-drift findings
+11. Gate report (generated), Reviewer's report and doc-drift findings
 
 ---
 
@@ -967,7 +1029,7 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-08 | Distinct workflows: `/plan`, `/implement`, `/bug-fix` (plus one-time bootstrap) | Different jobs need different depth; planning separated from building |
 | D-09 | Explicit command; when none is given, the agent picks the workflow from the request and says so | Low friction; the human can override |
 | D-10 | *(Superseded by D-50)* Four roles (Planner, Tester, Builder, Reviewer) replacing seven | Fewer contexts; gates replaced judgment roles |
-| D-11 | Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
+| D-11 | *(Superseded by D-71)* Decision agent merged into Planner (decide mode) | Same reading/evidence skills |
 | D-12 | "Chunk" renamed **story spec** | Clearer; avoids confusion with RAG chunking |
 | D-13 | Story specs are temporary; lasting rules promoted to domain docs; specs archived | Prevent doc pile-up |
 | D-14 | Per-story workflow state lives in the spec, not a global state file | Avoid merge conflicts across branches |
@@ -1006,19 +1068,28 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | D-47 | Stack choice weighs availability of deterministic gate tooling | A stack without mutation/CRAP tools weakens the framework |
 | D-48 | *(Superseded by D-61)* Existing code without telemetry is not retrofitted during bootstrap; a backlog story is created instead | Keep bootstrap bounded; make the debt visible |
 | D-49 | Full framework doc copied into every project (`docs/framework/FRAMEWORK.md`) **and** published publicly; no summary; agents open it only when a human asks, enforced by an `AGENTS.md` rule plus tool read guards | Rationale travels with the code without burning agent tokens; one source, nothing to keep in sync |
-| D-50 | Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
-| D-51 | An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
-| D-52 | Fixed **handoff report** for every role; send-backs restart the flow at the named role; one round counter (`loop_max_rounds`) covers send-backs and gate rounds | Predictable coordination; bounded loops |
-| D-53 | Roles restart fresh with the accumulated handoff log by default; resuming a role's previous agent is configurable (`resume_roles`) | Keep context without carrying one role's bias into the next run |
-| D-54 | Model, reasoning effort and turn limits configurable per agent tool for the orchestrator, roles and subtasks (frontmatter + tier defaults) | Each tool names models differently; exact control where supported |
+| D-50 | *(Superseded by D-63)* Fifth role, the **Refactorer**, between Builder and gates; the Builder no longer refactors; the Refactorer can send the flow back to the Tester when code is behaviorally simplistic | Fresh eyes for the refactor step; weak tests are fixed by tests, not by refactoring |
+| D-51 | *(Superseded by D-66)* An **orchestrator** (the session running the command) spawns every role as a separate agent with only its inputs and never writes code, tests or docs | Independence between roles; small, focused contexts |
+| D-52 | *(Superseded by D-66)* Fixed **handoff report** for every role; send-backs restart the flow at the named role; one round counter (`loop_max_rounds`) covers send-backs and gate rounds | Predictable coordination; bounded loops |
+| D-53 | *(Superseded by D-66)* Roles restart fresh with the accumulated handoff log by default; resuming a role's previous agent is configurable (`resume_roles`) | Keep context without carrying one role's bias into the next run |
+| D-54 | *(Superseded by D-70)* Model, reasoning effort and turn limits configurable per agent tool for the orchestrator, roles and subtasks (frontmatter + tier defaults) | Each tool names models differently; exact control where supported |
 | D-55 | Adapters for Codex (`.codex/agents/*.toml`) and, opt-in, Antigravity (`.agents/agents/*.md`) | Native sub-agents in more tools without a framework like LangChain |
-| D-56 | In `/bug-fix`, the Refactorer runs only when a structural gate fails, on the touched code | Bug fixes stay minimal |
-| D-57 | Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
+| D-56 | *(Superseded by D-67)* In `/bug-fix`, the Refactorer runs only when a structural gate fails, on the touched code | Bug fixes stay minimal |
+| D-57 | *(Superseded by D-66)* Orchestration is instruction-driven inside the agent tool; a deterministic runner (headless CLIs or an SDK) stays possible without changing roles | Portable, no extra software; upgrade path if control flow must be deterministic |
 | D-58 | Test-edit decisions are read only from the PR's "Tests changed" section or a `Tests-changed:` commit trailer, and must exist in `docs/decisions/` | An unrelated `DEC-` elsewhere in the PR must not unlock test changes |
 | D-59 | `pending-items` gate: CI fails unless the PR's "Pending items" section says `none` | Make "pending items block merge" (D-05) deterministic instead of relying on a human noticing |
 | D-60 | A ready-made template folder (`ai-framework-template/`) replaces the `bootstrap.sh` generator; the agent workflow still does the judgment steps | Plug and play: what you copy is what you get, files are reviewable as files, and there is no generator script embedding every file to maintain |
 | D-61 | The framework targets brand-new projects only, for now; the bootstrap workflow stops if application code exists | One simple path first; adopting existing codebases (mapping, telemetry retrofit) is deferred |
 | D-62 | Vendor Cloudflare's `security-audit` skill under `.agents/skills/security-audit/` (MIT, pinned commit) behind a standalone, non-orchestrated `/security-audit` workflow | Keeps the template portable and version-pinned in Git (D-01) across all agent tools; separates deep, non-deterministic AI security audits (pre-release, high-risk changes, periodic sweeps) from fast deterministic per-PR gates (D-21) |
+| D-63 | One role, the **Coder**, runs the whole implementation loop (red → green → refactor) and replaces the Tester, Builder and Refactorer; gates provide the independence that separate agents provided | Handoffs, send-backs and re-reading the context were the largest token cost |
+| D-64 | `test-first` gate: the tests-only commit comes before the code commit, for story criteria and bug-fix regression tests | Simplest proof that CI can repeat; a recorded failing run can be fabricated |
+| D-65 | `/implement` runs in the main session as the Coder, the default for any implementation; it spawns no agent except for the review | One clear entry point with its own model settings, without the cost of handoffs |
+| D-66 | No orchestrator. Only the review runs in separate agents (the Reviewer and its doc-drift check), always fresh; the Reviewer keeps the handoff report; the main session acts as the Planner or the Coder; `resume_roles`, send-backs and the handoff log are removed; `loop_max_rounds` counts gate and review rounds | With one session doing the work, there is nothing left to orchestrate |
+| D-67 | `/bug-fix` is run by the Coder (root cause, regression test, minimal fix), then all gates and the Reviewer; refactor only when a structural gate fails, on the touched code | Bug fixes stay minimal |
+| D-68 | Hooks are thin wrappers over the gate checks: Claude Code hooks plus a Git pre-commit hook for every tool; CI decides the merge | Early, deterministic feedback without duplicating rules |
+| D-69 | Planning is suggested, never enforced: the agent proposes `/plan` when a change looks big; small changes need no story spec | Keep small changes cheap |
+| D-70 | Model settings are configurable per agent tool for workflows, roles and subtasks; `/implement` and `/bug-fix` use the Coder's medium tier | Exact control where supported; most tokens are spent writing code |
+| D-71 | The Coder also records decisions, updates docs and writes the PR summary | Lean: no extra agents; the human sees every decision and changed test in the summary |
 
 ---
 
@@ -1028,10 +1099,11 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 |---|---|---|
 | No Cucumber | No step-definition glue, no hollow/duplicate steps, simpler debugging, no runner dependency per language | Docs-as-tests guarantee: a test named `ST-012-AC3` could check something other than the criterion text. Partly covered by reviewer and doc-drift check |
 | Deterministic gates over AI checks | Repeatable, cheap, objective | Some judgment-only qualities (naming, design) are checked only by AI review |
-| Five roles instead of seven | Fewer contexts, fewer tokens, simpler handoffs | Tester covers both black-box QA and mutant-killing, so QA is slightly less independent of internals in later rounds |
-| A separate Refactorer | Fresh eyes on structure; weak tests caught and sent back | One more agent run per story; risk of churn, limited by its mandate and "no changes" as a valid result |
-| Instruction-driven orchestration | Works inside Claude Code, Codex and Antigravity with no extra software | The model can deviate from the flow; bounded by the round counter, spec state and gates |
-| Fresh role agents on restart (default) | Each role stays independent; no context rot; works in every tool | Roles re-read the handoff log instead of remembering; quality depends on handoff quality. Resuming is available with `resume_roles: true` |
+| One Coder instead of separate agents | Far fewer tokens: no handoffs, no re-reading the context for each role | Test author and implementer are the same agent and share blind spots. Gates cover part of this; a stack without a mutation tool covers less. The session's context also grows with the story |
+| The Coder writes decisions and the PR summary | No extra agents | It can write the decision that unlocks its own test edits, and it describes its own work. The Reviewer and the "Tests changed" section are the check |
+| Planning suggested, not enforced | Small changes stay cheap | The agent can misjudge a big change as small; without a spec, there are no criteria to trace |
+| Hooks as an early layer | Mistakes are caught at the edit, before CI | Hooks are local and can be bypassed; only CI is a guarantee |
+| Instruction-driven workflows | Work in any agent tool with no extra software | The model can deviate; bounded by the round limit, spec state, hooks and gates |
 | Temporary story specs | Docs stay current and short | History lives in the archive and Git, not in active docs |
 | Size budgets | Docs stay readable | Occasionally forces splitting a doc that "wants" to be longer |
 | Hard function limit at 40 (target 20) | Avoids fragmented code from a hard 20 | Some functions sit between 20 and 40 |
@@ -1060,14 +1132,16 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 - **Comment-removal detection is not automated yet** (reviewer only).
 - **Role and workflow prompts are v0.** They encode the design but have not been tuned against real projects.
 - **Diff checks compare against the merge base** (with `GATES_BASE`, else `origin/<base_branch>`, else the local base branch). A test file created on the current branch counts as new, so editing it freely is allowed; only tests that exist on the base branch are protected. Renames are treated as delete + add, so renaming an existing test also needs a decision reference.
-- **The test-edits gate checks that a decision is listed and exists, not that it is about those tests.** The reviewer confirms the link.
+- **The test-edits gate checks that a decision is listed and exists, not that it is about those tests.** The Coder may have written it; the reviewer confirms the link.
 - **`pending-items` and `pr-lines` need the PR body.** Locally and on pushes without a PR they skip; in CI on pull requests they run.
 - **Rule-ID detection is pattern-based** (`[A-Z]{2,6}-R<n>`). An unrelated token with that shape in code or docs would be reported as a broken reference.
 - **The observability gate cannot prove every entry point is instrumented.** It checks the module, vendor imports and specs; full coverage relies on fake-telemetry tests and the reviewer.
-- **Orchestration depends on the agent following the workflow.** It is not a programmed state machine; the round counter, spec state and gates catch deviations but do not prevent them.
-- **Per-tool settings differ.** Claude Code accepts model, effort and turn limits per agent; Codex accepts model and reasoning effort per agent but takes the orchestrator's model from the session; Antigravity offers model tiers only. Unsupported settings are skipped.
-- **The Antigravity adapter is opt-in and experimental.** Generated agents declare no tool list, because tool names have not been verified; check that roles can edit files before relying on it.
-- **Tools without sub-agents** (e.g. Cursor, Copilot) run roles sequentially in fresh chats, which weakens role independence.
+- **Workflows depend on the agent following them.** They are not a programmed state machine; the round limit, spec state, hooks and gates catch deviations but do not prevent them.
+- **`test-first` proves commit order, not a failing run.** Code written first and committed second passes the gate. Mutation testing and the Reviewer cover part of this.
+- **Hooks are best-effort.** Shell commands bypass them, and each clone must turn on the pre-commit hook. Full Claude Code hooks exist only in Claude Code; other tools get the pre-commit hook.
+- **Per-tool settings differ.** Claude Code accepts model, effort and turn limits per agent; Codex accepts model and reasoning effort per agent; Antigravity offers model tiers only. Unsupported settings are skipped.
+- **The Antigravity adapter is opt-in and experimental.** Generated agents declare no tool list, because tool names have not been verified; check that the generated agents work before relying on it.
+- **Tools without sub-agents** (e.g. Cursor, Copilot) run the review in a fresh chat or cleared context, which weakens its independence.
 - **Read guards are best-effort.** Only Claude Code (ask rule) and Cursor (hard block) have tool-level guards; other tools follow the `AGENTS.md` rule, and terminal commands bypass tool guards everywhere.
 - **The walking skeleton depends on each ecosystem's generators** (e.g. official project creators); their output changes over time, so the skeleton is built by the agent during bootstrap, not shipped in the template.
 - **Tested on Linux with GNU tools.** Scripts avoid bash 4 features and GNU-only options so they should run on macOS's bash 3.2 and BSD tools, but that has not been tested yet.
@@ -1088,7 +1162,8 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Exact command syntax per IDE beyond what `sync` generates | Deferred |
 | Metrics (cycle time, complexity points) | Rejected for now; revisit if velocity data is wanted |
 | Automated detection of removed comments | Deferred |
-| Tuning role prompts on real projects | Next |
+| Stronger `test-first`: run the tests-only commit in CI and require it to fail | Deferred; needs a full setup of the project at an older commit, per stack |
+| Tuning agent prompts on real projects | Next |
 
 ---
 
@@ -1096,9 +1171,9 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 
 **Akita — *Clean Code for AI Agents* (2026).** Took: small functions/files, SRP, unique greppable names, explicit types, comments with WHY and provenance, DRY as refactor safety, headless tests with one command, predictable structure, DI at boundaries, shallow nesting, errors with context, default formatters, short imperative agent files, structured logging, explicit list of defensive categories. Adapted: DI/wrapping limited to boundaries; "every function gets a test" replaced by testing through public interfaces.
 
-**BigPowers (Pi package, baseline).** Took: the lifecycle shape (discover/elaborate/plan → `/plan`, build-epic → `/implement`, fix-bug → `/bug-fix`), research-first, grill-with-docs, verify commands per criterion, traceability gate, always-green preflight, discovered-defect handling and banned dismissive phrases, risk tiers for rules, delta tags, fresh-context reviewer, contract validation idea, single source with generated adapters, resumable handoff (moved per story). Rejected: 80-skill catalog (we have 3 workflows + bootstrap, 5 roles, an orchestrator and 6 skills), opaque 94% audit score, BCP sizing and cycle-time metrics, global `state.yaml`, catalog freeze/tombstones, dashboards, semver-per-feature lifecycle, ban on AI attribution (team choice).
+**BigPowers (Pi package, baseline).** Took: the lifecycle shape (discover/elaborate/plan → `/plan`, build-epic → `/implement`, fix-bug → `/bug-fix`), research-first, grill-with-docs, verify commands per criterion, traceability gate, always-green preflight, discovered-defect handling and banned dismissive phrases, risk tiers for rules, delta tags, fresh-context reviewer, contract validation idea, single source with generated adapters, resumable state (moved per story). Rejected: 80-skill catalog (we have 4 workflows + bootstrap, 3 roles and 6 skills), opaque 94% audit score, BCP sizing and cycle-time metrics, global `state.yaml`, catalog freeze/tombstones, dashboards, semver-per-feature lifecycle, ban on AI attribution (team choice).
 
-**Uncle Bob — interview and SwarmForge.** Took: specialized agents, acceptance pipeline, mutation testing, CRAP, DRY tooling, QA as a distinct concern, role prompts that state what each role may change and verify.
+**Uncle Bob — interview and SwarmForge.** Took: acceptance pipeline, mutation testing, CRAP, DRY tooling, role prompts that state what each role may change and verify. Tried and dropped: specialized agents for each step (D-63).
 
 **Matt Pocock — Grill Me.** Took: rigorous interviewing before building (as the `interview` skill, grounded in docs).
 
@@ -1133,10 +1208,12 @@ The PR template (`.github/pull_request_template.md`) defines the summary. In ord
 | Framework check | A stack-neutral gate script shipped with the template |
 | Tier (rules) | P0–P3 severity of a rule violation |
 | Tier (models) | small / medium / large model class mapped to exact ids |
-| Orchestrator | The session running a workflow command; spawns roles as separate agents and routes handoffs |
-| Handoff report | Fixed block every role returns: status, did, why, files, commands, shortcuts, open, next |
-| Send-back | A role returning work to an earlier role; restarts the flow from there in a new round |
-| Round | One pass through the flow; send-backs and gate loops share the `loop_max_rounds` limit |
+| Main session | The agent session the human talks to; it acts as the Planner or the Coder |
+| Coder | Role that implements: tests, code and refactoring; the default for `/implement` and `/bug-fix` |
+| Implementation loop | Red → green → refactor for each criterion, run by the Coder |
+| Hook | Local script that runs gate checks while the agent edits, stops or commits; early feedback, not the merge decision |
+| Handoff report | Fixed block the Reviewer returns: status, did, why, files, commands, shortcuts, open, next |
+| Round | One pass through the gates or one review; both share the `loop_max_rounds` limit |
 | Doc drift | TL;DR or docs no longer supported by detail or code |
 | Adapter | Tool-specific agent file generated from `AGENTS.md` / `.agents/` |
 | Strict mode | `gates_strict: true`; unconfigured gates fail |
